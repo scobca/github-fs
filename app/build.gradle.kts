@@ -4,6 +4,10 @@ plugins {
     application
 }
 
+dependencies {
+    implementation(project(":filesystem"))
+}
+
 application {
-    mainClass = "org.scobca.app.AppKt"
+    mainClass = "org.scobca.app.MainKt"
 }

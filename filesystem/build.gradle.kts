@@ -9,6 +9,7 @@ repositories {
 }
 
 dependencies {
+    implementation(libs.jnr.fuse)
     testImplementation(kotlin("test"))
 }
 
