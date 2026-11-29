@@ -3,6 +3,9 @@ dependencyResolutionManagement {
     repositories {
         mavenCentral()
     }
+    versionCatalogs {
+        create("ktorLibs").from("io.ktor:ktor-version-catalog:3.6.1")
+    }
 }
 
 plugins {
@@ -12,3 +15,6 @@ plugins {
 include(":app")
 
 rootProject.name = "github-fs"
+
+include("filesystem")
+include("github-client")
