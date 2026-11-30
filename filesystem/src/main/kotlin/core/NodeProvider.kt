@@ -4,6 +4,7 @@ import core.configs.cache.CachePreferences.CACHE_TTL_NANOS
 import core.configs.FsPath
 import core.configs.GitHubFsConfig
 import core.configs.cache.DirectoryKey
+import core.configs.cache.FileKey
 import core.configs.cache.TimedValue
 import core.entities.NodeInfo
 import helpers.resolveGithubPath
@@ -22,9 +23,11 @@ class NodeProvider(
     private val config: GitHubFsConfig,
 ) {
     private val cacheMutex = Mutex()
+    private val fileCacheMutex = Mutex()
     private val repositoryCache = mutableMapOf<String, TimedValue<List<Repository>>>()
     private val branchCache = mutableMapOf<String, TimedValue<List<Branch>>>()
     private val directoryCache = mutableMapOf<DirectoryKey, TimedValue<List<RepositoryEntry>>>()
+    private val fileCache = mutableMapOf<FileKey, TimedValue<ByteArray>>()
 
     suspend fun lookup(path: String): NodeInfo? {
         val fsPath = resolveGithubPath(path) ?: return null
@@ -127,9 +130,10 @@ class NodeProvider(
     private suspend fun <K, V> cached(
         cache: MutableMap<K, TimedValue<V>>,
         key: K,
+        mutex: Mutex = cacheMutex,
         load: suspend () -> V,
     ): V {
-        cacheMutex.lock()
+        mutex.lock()
         try {
             val previous = cache[key]
             if (previous != null && System.nanoTime() < previous.expiresAtNanos) return previous.value
@@ -137,11 +141,23 @@ class NodeProvider(
             cache[key] = TimedValue(value, System.nanoTime() + CACHE_TTL_NANOS)
             return value
         } finally {
-            cacheMutex.unlock()
+            mutex.unlock()
         }
     }
 
     suspend fun readFile(path: String): ByteArray {
-        TODO()
+        val fsPath = resolveGithubPath(path) ?: throw NoSuchFileException(path)
+        if (fsPath !is FsPath.Content) throw IsDirectoryException(path)
+
+        val key = FileKey(fsPath.repo, fsPath.branch, fsPath.path)
+        return cached(fileCache, key, fileCacheMutex) {
+            val info = lookup(path) ?: throw NoSuchFileException(path)
+            if (info.type != NodeInfo.Type.FILE) throw IsDirectoryException(path)
+            try {
+                client.getFile(config.owner, fsPath.repo, fsPath.branch, fsPath.path)
+            } catch (_: NotFoundException) {
+                throw NoSuchFileException(path)
+            }
+        }
     }
 }
