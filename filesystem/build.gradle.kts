@@ -9,8 +9,11 @@ repositories {
 }
 
 dependencies {
+    implementation(project(":github-client"))
+
     implementation(libs.jnr.fuse)
     testImplementation(kotlin("test"))
+    testImplementation(libs.kotlinxCoroutines)
 }
 
 kotlin {
