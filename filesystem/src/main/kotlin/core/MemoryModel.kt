@@ -6,7 +6,7 @@ import ru.serce.jnrfuse.ErrorCodes
 import validators.NameValidator.validateFileName
 import validators.PathValidator.validatePath
 
-class MemoryModel {
+object MemoryModel {
     private val root = DirectoryNode("")
 
     @Synchronized
