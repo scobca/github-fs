@@ -10,6 +10,27 @@ class MemoryModel {
     private val root = DirectoryNode("")
 
     @Synchronized
+    fun findNode(path: String): Node? {
+        if (path == "/") return root
+
+        validatePath(path).let { res -> if (res != 0) return null }
+
+        val parts = path.drop(1).split('/')
+        var parent = root
+        parts.forEachIndexed { idx, part ->
+            val child = parent.children[part] ?: return null
+
+            if (idx == parts.lastIndex) {
+                return child
+            } else {
+                parent = child as? DirectoryNode ?: return null
+            }
+        }
+
+        return parent
+    }
+
+    @Synchronized
     fun addNode(path: String, node: Node): Int {
         validatePath(path).let { res -> if (res != 0) return res }
 
