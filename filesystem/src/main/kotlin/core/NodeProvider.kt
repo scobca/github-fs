@@ -4,7 +4,11 @@ import core.configs.FsPath
 import core.configs.GitHubFsConfig
 import core.entities.NodeInfo
 import helpers.resolveGithubPath
+import kotlinx.coroutines.sync.Mutex
 import org.scobca.githubclient.GitHubClient
+import org.scobca.githubclient.contracts.Branch
+import org.scobca.githubclient.contracts.Repository
+import org.scobca.githubclient.contracts.RepositoryEntry
 import org.scobca.githubclient.contracts.enums.EntryType
 import org.scobca.githubclient.exception.NotFoundException
 import java.nio.file.NoSuchFileException
@@ -14,6 +18,11 @@ class NodeProvider(
     private val client: GitHubClient,
     private val config: GitHubFsConfig,
 ) {
+    private val cacheMutex = Mutex()
+    private val repositoryCache = mutableMapOf<String, TimedValue<List<Repository>>>()
+    private val branchCache = mutableMapOf<String, TimedValue<List<Branch>>>()
+    private val directoryCache = mutableMapOf<DirectoryKey, TimedValue<List<RepositoryEntry>>>()
+
     suspend fun lookup(path: String): NodeInfo? {
         val fsPath = resolveGithubPath(path) ?: return null
         return try {
@@ -21,17 +30,19 @@ class NodeProvider(
                 FsPath.Root -> NodeInfo("", NodeInfo.Type.DIRECTORY)
 
                 is FsPath.Repository -> {
-                    client.getRepository(config.owner, fsPath.repo)
-                    NodeInfo(fsPath.repo, NodeInfo.Type.DIRECTORY)
+                    if (repositories().any { it.name == fsPath.repo }) {
+                        NodeInfo(fsPath.repo, NodeInfo.Type.DIRECTORY)
+                    } else null
                 }
 
                 is FsPath.Branches -> {
-                    client.getRepository(config.owner, fsPath.repo)
-                    NodeInfo("branches", NodeInfo.Type.DIRECTORY)
+                    if (repositories().any { it.name == fsPath.repo }) {
+                        NodeInfo("branches", NodeInfo.Type.DIRECTORY)
+                    } else null
                 }
 
                 is FsPath.BranchRoot -> {
-                    val exists = client.getBranches(config.owner, fsPath.repo)
+                    val exists = branches(fsPath.repo)
                         .any { it.name == fsPath.branch }
                     if (exists) NodeInfo(fsPath.branch, NodeInfo.Type.DIRECTORY) else null
                 }
@@ -39,12 +50,8 @@ class NodeProvider(
                 is FsPath.Content -> {
                     val parentPath = fsPath.path.substringBeforeLast('/', missingDelimiterValue = "")
                     val name = fsPath.path.substringAfterLast('/')
-                    val entry = client.getDirectory(
-                        config.owner,
-                        fsPath.repo,
-                        fsPath.branch,
-                        parentPath,
-                    ).firstOrNull { it.name == name }
+                    val entry = directory(fsPath.repo, fsPath.branch, parentPath)
+                        .firstOrNull { it.name == name }
 
                     when (entry?.type) {
                         EntryType.FILE -> NodeInfo(name, NodeInfo.Type.FILE, entry.size)
@@ -64,20 +71,20 @@ class NodeProvider(
         return try {
             when (fsPath) {
                 FsPath.Root ->
-                    client.getRepositories(config.owner)
+                    repositories()
                         .map { NodeInfo(it.name, NodeInfo.Type.DIRECTORY) }
 
                 is FsPath.Repository -> {
-                    client.getRepository(config.owner, fsPath.repo)
+                    if (repositories().none { it.name == fsPath.repo }) throw NoSuchFileException(path)
                     listOf(NodeInfo("branches", NodeInfo.Type.DIRECTORY))
                 }
 
                 is FsPath.Branches ->
-                    client.getBranches(config.owner, fsPath.repo)
+                    branches(fsPath.repo)
                         .map { NodeInfo(it.name, NodeInfo.Type.DIRECTORY) }
 
                 is FsPath.BranchRoot -> {
-                    val branchExists = client.getBranches(config.owner, fsPath.repo)
+                    val branchExists = branches(fsPath.repo)
                         .any { it.name == fsPath.branch }
                     if (!branchExists) throw NoSuchFileException(path)
                     directoryEntries(fsPath.repo, fsPath.branch, "")
@@ -95,7 +102,7 @@ class NodeProvider(
     }
 
     private suspend fun directoryEntries(repo: String, branch: String, path: String): List<NodeInfo> =
-        client.getDirectory(config.owner, repo, branch, path).mapNotNull { entry ->
+        directory(repo, branch, path).mapNotNull { entry ->
             when (entry.type) {
                 EntryType.FILE -> NodeInfo(entry.name, NodeInfo.Type.FILE, entry.size)
                 EntryType.DIRECTORY -> NodeInfo(entry.name, NodeInfo.Type.DIRECTORY)
@@ -103,7 +110,42 @@ class NodeProvider(
             }
         }
 
+    private suspend fun repositories(): List<Repository> =
+        cached(repositoryCache, config.owner) { client.getRepositories(config.owner) }
+
+    private suspend fun branches(repo: String): List<Branch> =
+        cached(branchCache, repo) { client.getBranches(config.owner, repo) }
+
+    private suspend fun directory(repo: String, branch: String, path: String): List<RepositoryEntry> =
+        cached(directoryCache, DirectoryKey(repo, branch, path)) {
+            client.getDirectory(config.owner, repo, branch, path)
+        }
+
+    private suspend fun <K, V> cached(
+        cache: MutableMap<K, TimedValue<V>>,
+        key: K,
+        load: suspend () -> V,
+    ): V {
+        cacheMutex.lock()
+        try {
+            val previous = cache[key]
+            if (previous != null && System.nanoTime() < previous.expiresAtNanos) return previous.value
+            val value = load()
+            cache[key] = TimedValue(value, System.nanoTime() + CACHE_TTL_NANOS)
+            return value
+        } finally {
+            cacheMutex.unlock()
+        }
+    }
+
     suspend fun readFile(path: String): ByteArray {
         TODO()
+    }
+
+    private data class DirectoryKey(val repo: String, val branch: String, val path: String)
+    private data class TimedValue<T>(val value: T, val expiresAtNanos: Long)
+
+    private companion object {
+        const val CACHE_TTL_NANOS = 30_000_000_000L
     }
 }
