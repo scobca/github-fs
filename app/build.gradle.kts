@@ -11,3 +11,8 @@ dependencies {
 application {
     mainClass = "org.scobca.app.MainKt"
 }
+
+// Resolve the default "mnt" path from the repository root when using :app:run.
+tasks.named<JavaExec>("run") {
+    workingDir = rootProject.projectDir
+}
