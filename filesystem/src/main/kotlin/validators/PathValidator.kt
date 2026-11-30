@@ -5,7 +5,7 @@ import validators.PathLengthValidator.validatePathLength
 
 object PathValidator {
     fun validatePath(path: String): Int {
-        if (!path.startsWith('/') || path == "/" || path.endsWith('/')) {
+        if (!path.startsWith('/') || path.endsWith('/')) {
             return -ErrorCodes.EINVAL()
         }
 
