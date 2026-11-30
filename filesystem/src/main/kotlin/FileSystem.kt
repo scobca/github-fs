@@ -1,4 +1,5 @@
 import core.MemoryModel
+import core.NodeProvider
 import core.configs.GitHubFsConfig
 import core.entities.DirectoryNode
 import core.entities.FileNode
@@ -11,14 +12,20 @@ import ru.serce.jnrfuse.struct.FileStat
 import ru.serce.jnrfuse.struct.FuseFileInfo
 import java.nio.file.Path
 
-fun mountFileSystem(mountPoint: Path, memoryModel: MemoryModel, config: GitHubFsConfig) {
-    FileSystem(memoryModel, config)
+fun mountFileSystem(
+    mountPoint: Path,
+    memoryModel: MemoryModel,
+    config: GitHubFsConfig,
+    nodeProvider: NodeProvider
+) {
+    FileSystem(memoryModel, config, nodeProvider)
         .mount(mountPoint, true, false, arrayOf("-o", "ro"))
 }
 
 internal class FileSystem(
     private val memoryModel: MemoryModel,
     val config: GitHubFsConfig,
+    val nodeProvider: NodeProvider,
 ) : FuseStubFS() {
 
     override fun getattr(path: String, stat: FileStat): Int {

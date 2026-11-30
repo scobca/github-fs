@@ -6,6 +6,7 @@ plugins {
 
 dependencies {
     implementation(project(":filesystem"))
+    implementation(project(":github-client"))
 }
 
 application {

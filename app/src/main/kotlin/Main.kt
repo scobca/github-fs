@@ -1,11 +1,13 @@
 package org.scobca.app
 
 import core.MemoryModel
+import core.NodeProvider
 import core.configs.GitHubFsConfig
 import core.entities.DirectoryNode
 import core.entities.FileNode
 import mountFileSystem
 import org.scobca.app.core.LaunchOptions
+import org.scobca.githubclient.api.GitHubApiClient
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -23,7 +25,10 @@ fun main(args: Array<String>) {
         FileNode(name = "Hello.txt", content = "Hello! This is file example!".toByteArray())
     )
 
-    mountFileSystem(mountPoint, memoryModel, config)
+    val client = GitHubApiClient()
+    val nodeProvider = NodeProvider(config = config, client = client)
+
+    mountFileSystem(mountPoint, memoryModel, config, nodeProvider)
 }
 
 private fun parseArguments(args: Array<String>): LaunchOptions {
