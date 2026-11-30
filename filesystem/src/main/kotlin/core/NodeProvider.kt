@@ -1,5 +1,6 @@
 package core
 
+import core.configs.CachePreferences.CACHE_TTL_NANOS
 import core.configs.FsPath
 import core.configs.GitHubFsConfig
 import core.entities.NodeInfo
@@ -144,8 +145,4 @@ class NodeProvider(
 
     private data class DirectoryKey(val repo: String, val branch: String, val path: String)
     private data class TimedValue<T>(val value: T, val expiresAtNanos: Long)
-
-    private companion object {
-        const val CACHE_TTL_NANOS = 30_000_000_000L
-    }
 }
