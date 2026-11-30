@@ -10,6 +10,7 @@ dependencies {
 
 application {
     mainClass = "org.scobca.app.MainKt"
+    applicationName = "ghfs"
 }
 
 // Resolve the default "mnt" path from the repository root when using :app:run.
