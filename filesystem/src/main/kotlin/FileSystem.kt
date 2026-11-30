@@ -3,14 +3,22 @@ import core.NodeProvider
 import core.configs.GitHubFsConfig
 import core.entities.DirectoryNode
 import core.entities.FileNode
-import core.entities.Node
+import core.entities.NodeInfo
 import jnr.ffi.Pointer
+import kotlinx.coroutines.runBlocking
+import org.scobca.githubclient.exception.ForbiddenException
+import org.scobca.githubclient.exception.GitHubClientException
+import org.scobca.githubclient.exception.RateLimitedException
+import org.scobca.githubclient.exception.UnauthorizedException
 import ru.serce.jnrfuse.ErrorCodes
 import ru.serce.jnrfuse.FuseFillDir
 import ru.serce.jnrfuse.FuseStubFS
 import ru.serce.jnrfuse.struct.FileStat
 import ru.serce.jnrfuse.struct.FuseFileInfo
+import java.nio.file.NoSuchFileException
+import java.nio.file.NotDirectoryException
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicBoolean
 
 fun mountFileSystem(
     mountPoint: Path,
@@ -27,25 +35,41 @@ internal class FileSystem(
     val config: GitHubFsConfig,
     val nodeProvider: NodeProvider,
 ) : FuseStubFS() {
+    private val rateLimitReported = AtomicBoolean(false)
+
+    private fun rateLimitError(): Int {
+        if (rateLimitReported.compareAndSet(false, true)) {
+            System.err.println("GitHub API rate limit reached. Retry later or set GITHUB_TOKEN.")
+        }
+        return -ErrorCodes.EIO()
+    }
 
     override fun getattr(path: String, stat: FileStat): Int {
-        val node: Node = memoryModel.findNode(path) ?: return -ErrorCodes.ENOENT()
+        val info = try {
+            runBlocking { nodeProvider.lookup(path) }
+        } catch (_: UnauthorizedException) {
+            return -ErrorCodes.EACCES()
+        } catch (_: ForbiddenException) {
+            return -ErrorCodes.EACCES()
+        } catch (_: RateLimitedException) {
+            return rateLimitError()
+        } catch (_: GitHubClientException) {
+            return -ErrorCodes.EIO()
+        } ?: return -ErrorCodes.ENOENT()
 
-        return when (node) {
-            is FileNode -> {
+        return when (info.type) {
+            NodeInfo.Type.FILE -> {
                 stat.st_mode.set(FileStat.S_IFREG or FileStat.ALL_READ)
                 stat.st_nlink.set(1)
-                stat.st_size.set(node.size)
+                stat.st_size.set(info.size)
                 0
             }
 
-            is DirectoryNode -> {
+            NodeInfo.Type.DIRECTORY -> {
                 stat.st_mode.set(FileStat.S_IFDIR or FileStat.ALL_READ or FileStat.S_IXUGO)
-                stat.st_nlink.set(2 + node.children.values.count { it is DirectoryNode })
+                stat.st_nlink.set(2)
                 0
             }
-
-            else -> -ErrorCodes.EINVAL()
         }
     }
 
@@ -56,12 +80,25 @@ internal class FileSystem(
         offset: Long,
         fi: FuseFileInfo?
     ): Int {
-        val node = memoryModel.findNode(path) ?: return -ErrorCodes.ENOENT()
-
-        for (name in listOf(".", "..").plus((node as? DirectoryNode ?: return -ErrorCodes.ENOTDIR()).children.keys)) {
-            if (filler.apply(buf, name, null, 0) != 0) break
+        val entries = try {
+            runBlocking { nodeProvider.list(path) }
+        } catch (_: NoSuchFileException) {
+            return -ErrorCodes.ENOENT()
+        } catch (_: NotDirectoryException) {
+            return -ErrorCodes.ENOTDIR()
+        } catch (_: UnauthorizedException) {
+            return -ErrorCodes.EACCES()
+        } catch (_: ForbiddenException) {
+            return -ErrorCodes.EACCES()
+        } catch (_: RateLimitedException) {
+            return rateLimitError()
+        } catch (_: GitHubClientException) {
+            return -ErrorCodes.EIO()
         }
 
+        for (name in listOf(".", "..") + entries.map { it.name }) {
+            if (filler.apply(buf, name, null, 0) != 0) break
+        }
         return 0
     }
 
