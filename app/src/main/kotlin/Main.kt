@@ -25,10 +25,16 @@ fun main(args: Array<String>) {
         FileNode(name = "Hello.txt", content = "Hello! This is file example!".toByteArray())
     )
 
-    val client = GitHubApiClient()
-    val nodeProvider = NodeProvider(config = config, client = client)
+    val token = System.getenv("GITHUB_TOKEN")?.takeIf { it.isNotBlank() }
+    GitHubApiClient(token = token).use { client ->
+        println("GitHub API: " + if (token == null) "anonymous" else "authenticated")
+        val nodeProvider = NodeProvider(config = config, client = client)
 
-    mountFileSystem(mountPoint, memoryModel, config, nodeProvider)
+        println("Mounting GitHubFS for " + config.owner + " at " + mountPoint)
+        mountFileSystem(mountPoint, memoryModel, config, nodeProvider)
+
+        println("GitHubFS unmounted")
+    }
 }
 
 private fun parseArguments(args: Array<String>): LaunchOptions {
