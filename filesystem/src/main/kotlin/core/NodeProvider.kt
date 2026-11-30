@@ -7,6 +7,7 @@ import core.configs.cache.DirectoryKey
 import core.configs.cache.FileKey
 import core.configs.cache.TimedValue
 import core.entities.NodeInfo
+import helpers.encodeBranchName
 import helpers.resolveGithubPath
 import kotlinx.coroutines.sync.Mutex
 import org.scobca.githubclient.GitHubClient
@@ -87,7 +88,7 @@ class NodeProvider(
 
                 is FsPath.Branches ->
                     branches(fsPath.repo)
-                        .map { NodeInfo(it.name, NodeInfo.Type.DIRECTORY) }
+                        .map { NodeInfo(encodeBranchName(it.name), NodeInfo.Type.DIRECTORY) }
 
                 is FsPath.BranchRoot -> {
                     val branchExists = branches(fsPath.repo)

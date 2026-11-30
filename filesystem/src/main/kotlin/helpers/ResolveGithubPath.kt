@@ -17,10 +17,10 @@ fun resolveGithubPath(path: String): FsPath? {
             FsPath.Branches(parts[0])
 
         parts.size == 3 && parts[1] == "branches" ->
-            FsPath.BranchRoot(parts[0], parts[2])
+            FsPath.BranchRoot(parts[0], decodeBranchName(parts[2]) ?: return null)
 
         parts.size >= 4 && parts[1] == "branches" ->
-            FsPath.Content(parts[0], parts[2], parts.drop(3).joinToString("/"))
+            FsPath.Content(parts[0], decodeBranchName(parts[2]) ?: return null, parts.drop(3).joinToString("/"))
 
         else -> null
     }
