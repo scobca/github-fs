@@ -1,8 +1,10 @@
 package core
 
-import core.configs.CachePreferences.CACHE_TTL_NANOS
+import core.configs.cache.CachePreferences.CACHE_TTL_NANOS
 import core.configs.FsPath
 import core.configs.GitHubFsConfig
+import core.configs.cache.DirectoryKey
+import core.configs.cache.TimedValue
 import core.entities.NodeInfo
 import helpers.resolveGithubPath
 import kotlinx.coroutines.sync.Mutex
@@ -142,7 +144,4 @@ class NodeProvider(
     suspend fun readFile(path: String): ByteArray {
         TODO()
     }
-
-    private data class DirectoryKey(val repo: String, val branch: String, val path: String)
-    private data class TimedValue<T>(val value: T, val expiresAtNanos: Long)
 }
