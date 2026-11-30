@@ -1,10 +1,7 @@
 package org.scobca.app
 
-import core.MemoryModel
 import core.NodeProvider
 import core.configs.GitHubFsConfig
-import core.entities.DirectoryNode
-import core.entities.FileNode
 import mountFileSystem
 import org.scobca.app.core.LaunchOptions
 import org.scobca.githubclient.api.GitHubApiClient
@@ -17,21 +14,13 @@ fun main(args: Array<String>) {
     val (mountPoint, config) = parseArguments(args)
     Files.createDirectories(mountPoint)
 
-    val memoryModel = MemoryModel
-    memoryModel.addNode("/src", DirectoryNode(name = "src"))
-    memoryModel.addNode("/src/public", DirectoryNode(name = "public"))
-    memoryModel.addNode(
-        "/src/public/Hello.txt",
-        FileNode(name = "Hello.txt", content = "Hello! This is file example!".toByteArray())
-    )
-
     val token = System.getenv("GITHUB_TOKEN")?.takeIf { it.isNotBlank() }
     GitHubApiClient(token = token).use { client ->
         println("GitHub API: " + if (token == null) "anonymous" else "authenticated")
         val nodeProvider = NodeProvider(config = config, client = client)
 
         println("Mounting GitHubFS for " + config.owner + " at " + mountPoint)
-        mountFileSystem(mountPoint, memoryModel, config, nodeProvider)
+        mountFileSystem(mountPoint, nodeProvider)
 
         println("GitHubFS unmounted")
     }

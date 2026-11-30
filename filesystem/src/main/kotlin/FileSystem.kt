@@ -1,8 +1,5 @@
-import core.MemoryModel
+import core.IsDirectoryException
 import core.NodeProvider
-import core.configs.GitHubFsConfig
-import core.entities.DirectoryNode
-import core.entities.FileNode
 import core.entities.NodeInfo
 import jnr.ffi.Pointer
 import kotlinx.coroutines.runBlocking
@@ -22,18 +19,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 fun mountFileSystem(
     mountPoint: Path,
-    memoryModel: MemoryModel,
-    config: GitHubFsConfig,
-    nodeProvider: NodeProvider
+    nodeProvider: NodeProvider,
 ) {
-    FileSystem(memoryModel, config, nodeProvider)
+    FileSystem(nodeProvider)
         .mount(mountPoint, true, false, arrayOf("-o", "ro"))
 }
 
 internal class FileSystem(
-    private val memoryModel: MemoryModel,
-    val config: GitHubFsConfig,
-    val nodeProvider: NodeProvider,
+    private val nodeProvider: NodeProvider,
 ) : FuseStubFS() {
     private val rateLimitReported = AtomicBoolean(false)
 
@@ -103,19 +96,19 @@ internal class FileSystem(
     }
 
     override fun open(path: String, fi: FuseFileInfo): Int {
-        val node = memoryModel.findNode(path) ?: return -ErrorCodes.ENOENT()
+        val info = try {
+            runBlocking { nodeProvider.lookup(path) }
+        } catch (_: UnauthorizedException) {
+            return -ErrorCodes.EACCES()
+        } catch (_: ForbiddenException) {
+            return -ErrorCodes.EACCES()
+        } catch (_: RateLimitedException) {
+            return rateLimitError()
+        } catch (_: GitHubClientException) {
+            return -ErrorCodes.EIO()
+        } ?: return -ErrorCodes.ENOENT()
 
-        return when (node) {
-            is FileNode -> {
-                0
-            }
-
-            is DirectoryNode -> {
-                -ErrorCodes.EISDIR()
-            }
-
-            else -> -ErrorCodes.EINVAL()
-        }
+        return if (info.type == NodeInfo.Type.FILE) 0 else -ErrorCodes.EISDIR()
     }
 
     override fun read(
@@ -125,12 +118,24 @@ internal class FileSystem(
         offset: Long,
         fi: FuseFileInfo
     ): Int {
-        val node = memoryModel.findNode(path) ?: return -ErrorCodes.ENOENT()
-
         if (size < 0 || offset < 0) return -ErrorCodes.EINVAL()
+        if (size == 0L) return 0
 
-        val content = (node as? FileNode)?.content
-            ?: return if (node is DirectoryNode) -ErrorCodes.EISDIR() else -ErrorCodes.ENOENT()
+        val content = try {
+            runBlocking { nodeProvider.readFile(path) }
+        } catch (_: NoSuchFileException) {
+            return -ErrorCodes.ENOENT()
+        } catch (_: IsDirectoryException) {
+            return -ErrorCodes.EISDIR()
+        } catch (_: UnauthorizedException) {
+            return -ErrorCodes.EACCES()
+        } catch (_: ForbiddenException) {
+            return -ErrorCodes.EACCES()
+        } catch (_: RateLimitedException) {
+            return rateLimitError()
+        } catch (_: GitHubClientException) {
+            return -ErrorCodes.EIO()
+        }
 
         if (offset >= content.size) return 0
 
