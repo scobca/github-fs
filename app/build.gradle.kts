@@ -7,6 +7,7 @@ plugins {
 dependencies {
     implementation(project(":filesystem"))
     implementation(project(":github-client"))
+    runtimeOnly(libs.logback.classic)
 }
 
 application {

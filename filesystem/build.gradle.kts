@@ -12,8 +12,8 @@ dependencies {
     implementation(project(":github-client"))
 
     implementation(libs.jnr.fuse)
+    implementation(libs.kotlinxCoroutines)
     testImplementation(kotlin("test"))
-    testImplementation(libs.kotlinxCoroutines)
 }
 
 kotlin {
