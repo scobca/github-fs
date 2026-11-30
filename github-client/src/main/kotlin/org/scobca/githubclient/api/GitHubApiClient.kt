@@ -7,8 +7,11 @@ import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
@@ -16,7 +19,10 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.appendPathSegments
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.scobca.githubclient.GitHubClient
 import org.scobca.githubclient.api.dto.BranchDto
 import org.scobca.githubclient.api.dto.EntryDto
@@ -68,6 +74,30 @@ class GitHubApiClient(
         pages<BranchDto>(listOf("repos", segment(owner), segment(repository), "branches"))
             .map { Branch(it.name, it.commit.sha) }
 
+    override suspend fun createBranch(owner: String, repository: String, branch: String, commitSha: String) {
+        val name = branchSegments(branch).joinToString("/")
+        val segments = listOf("repos", segment(owner), segment(repository), "git", "refs")
+        request(setOf(HttpStatusCode.Created)) {
+            http.post("https://api.github.com") {
+                url { appendPathSegments(segments) }
+                header(HttpHeaders.Accept, "application/vnd.github+json")
+                header(HttpHeaders.ContentType, "application/json")
+                setBody(CreateReferenceRequest("refs/heads/$name", commitSha))
+            }
+        }
+    }
+
+    override suspend fun deleteBranch(owner: String, repository: String, branch: String) {
+        val segments = listOf("repos", segment(owner), segment(repository), "git", "refs", "heads") +
+            branchSegments(branch)
+        request(setOf(HttpStatusCode.NoContent)) {
+            http.delete("https://api.github.com") {
+                url { appendPathSegments(segments) }
+                header(HttpHeaders.Accept, "application/vnd.github+json")
+            }
+        }
+    }
+
     override suspend fun getDirectory(
         owner: String,
         repository: String,
@@ -112,6 +142,9 @@ class GitHubApiClient(
         return value
     }
 
+    private fun branchSegments(branch: String): List<String> =
+        branch.split('/').map(::segment)
+
     private suspend inline fun <reified T> pages(
         segments: List<String>,
         query: Map<String, String> = emptyMap(),
@@ -133,23 +166,30 @@ class GitHubApiClient(
         segments: List<String>,
         query: Map<String, String> = emptyMap(),
         accept: String = "application/vnd.github+json",
+    ): HttpResponse = request(setOf(HttpStatusCode.OK)) {
+        http.get("https://api.github.com") {
+            url {
+                appendPathSegments(segments, encodeSlash = true)
+                query.forEach { (name, value) -> parameters.append(name, value) }
+            }
+            header(HttpHeaders.Accept, accept)
+        }
+    }
+
+    private suspend fun request(
+        successStatuses: Set<HttpStatusCode>,
+        execute: suspend () -> HttpResponse,
     ): HttpResponse {
         val response = try {
-            http.get("https://api.github.com") {
-                url {
-                    appendPathSegments(segments, encodeSlash = true)
-                    query.forEach { (name, value) -> parameters.append(name, value) }
-                }
-                header(HttpHeaders.Accept, accept)
-            }
+            execute()
         } catch (cause: CancellationException) {
             throw cause
         } catch (cause: IOException) {
             throw NetworkException(cause)
         }
 
+        if (response.status in successStatuses) return response
         when (response.status) {
-            HttpStatusCode.OK -> return response
             HttpStatusCode.NotFound -> throw NotFoundException()
             HttpStatusCode.Unauthorized -> throw UnauthorizedException()
             HttpStatusCode.TooManyRequests -> throw rateLimit(response)
@@ -160,7 +200,12 @@ class GitHubApiClient(
                 ) throw rateLimit(response)
                 throw ForbiddenException()
             }
-            else -> throw HttpFailureException(response.status.value)
+            else -> {
+                val detail = runCatching {
+                    Json.parseToJsonElement(response.bodyAsText()).jsonObject["message"]?.jsonPrimitive?.content
+                }.getOrNull()
+                throw HttpFailureException(response.status.value, detail)
+            }
         }
     }
 
@@ -169,3 +214,6 @@ class GitHubApiClient(
         response.headers["X-RateLimit-Reset"],
     )
 }
+
+@Serializable
+private data class CreateReferenceRequest(val ref: String, val sha: String)
