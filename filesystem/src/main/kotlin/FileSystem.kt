@@ -15,6 +15,7 @@ import ru.serce.jnrfuse.struct.FuseFileInfo
 import java.nio.file.NoSuchFileException
 import java.nio.file.NotDirectoryException
 import java.nio.file.Path
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
 
 fun mountFileSystem(
@@ -28,6 +29,7 @@ fun mountFileSystem(
 internal class FileSystem(
     private val nodeProvider: NodeProvider,
 ) : FuseStubFS() {
+    private val mountedAt = Instant.now()
     private val rateLimitReported = AtomicBoolean(false)
 
     private fun rateLimitError(): Int {
@@ -49,6 +51,11 @@ internal class FileSystem(
         } catch (_: GitHubClientException) {
             return -ErrorCodes.EIO()
         } ?: return -ErrorCodes.ENOENT()
+
+        for (timestamp in listOfNotNull(stat.st_atim, stat.st_mtim, stat.st_ctim, stat.st_birthtime)) {
+            timestamp.tv_sec.set(mountedAt.epochSecond)
+            timestamp.tv_nsec.set(mountedAt.nano.toLong())
+        }
 
         return when (info.type) {
             NodeInfo.Type.FILE -> {

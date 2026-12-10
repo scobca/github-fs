@@ -12,6 +12,8 @@ The mount point defaults to `mnt`. You can pass another path as the first argume
 
 The mount root exposes a read-only virtual `.ghfs.json` file containing the mounted GitHub owner. It contains no token and is used by branch commands to discover the repository from the current directory.
 
+Files and directories use the mount time for their access, modification, and status-change timestamps (and creation time where supported). These timestamps remain fixed until remounting; they do not represent Git commit dates or track reads.
+
 ## Set up a terminal
 
 In bash or zsh, load the setup script into the current shell:
