@@ -1,0 +1,23 @@
+package org.scobca.app.handlers
+
+import core.NodeProvider
+import mountFileSystem
+import org.scobca.app.commands.Mount
+import org.scobca.app.core.GlobalStorage
+import org.scobca.githubclient.api.GitHubApiClient
+import java.nio.file.Files
+
+object MountCommandHandler : CommandHandler<Mount> {
+
+    override fun execute(command: Mount, client: GitHubApiClient) {
+        val (mountPoint, config) = command.options
+        Files.createDirectories(mountPoint)
+
+        println("GitHub API: " + if (GlobalStorage.getToken() == null) "anonymous" else "authenticated")
+        println("Mounting GitHubFS for " + config.owner + " at " + mountPoint)
+
+        mountFileSystem(mountPoint, NodeProvider(config = config, client = client))
+
+        println("GitHubFS unmounted")
+    }
+}

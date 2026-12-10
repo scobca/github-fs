@@ -1,9 +1,6 @@
 package org.scobca.app
 
-import core.NodeProvider
 import core.configs.GitHubFsConfig
-import kotlinx.coroutines.runBlocking
-import mountFileSystem
 import org.scobca.app.commands.Command
 import org.scobca.app.commands.CreateBranch
 import org.scobca.app.commands.DeleteBranch
@@ -11,9 +8,11 @@ import org.scobca.app.commands.Help
 import org.scobca.app.commands.Mount
 import org.scobca.app.core.GlobalStorage
 import org.scobca.app.core.LaunchOptions
+import org.scobca.app.handlers.CreateBranchCommandHandler
+import org.scobca.app.handlers.DeleteBranchCommandHandler
+import org.scobca.app.handlers.MountCommandHandler
 import org.scobca.githubclient.api.GitHubApiClient
 import org.scobca.githubclient.exception.GitHubClientException
-import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.system.exitProcess
 
@@ -49,34 +48,9 @@ private fun run(command: Command) {
 
     GitHubApiClient(token = GlobalStorage.getToken()).use { client ->
         when (command) {
-            is Mount -> {
-                val (mountPoint, config) = command.options
-                Files.createDirectories(mountPoint)
-                println("GitHub API: " + if (GlobalStorage.getToken() == null) "anonymous" else "authenticated")
-                println("Mounting GitHubFS for " + config.owner + " at " + mountPoint)
-                mountFileSystem(mountPoint, NodeProvider(config = config, client = client))
-                println("GitHubFS unmounted")
-            }
-
-            is CreateBranch -> runBlocking {
-                val source = command.from ?: client.getRepository(command.owner, command.repository).defaultBranch
-                val branches = client.getBranches(command.owner, command.repository)
-                require(branches.none { it.name == command.branch }) {
-                    "Branch '${command.branch}' already exists"
-                }
-                val sourceSha = branches.firstOrNull { it.name == source }?.commitSha
-                    ?: throw IllegalArgumentException("Source branch '$source' was not found")
-                client.createBranch(command.owner, command.repository, command.branch, sourceSha)
-                println("Created ${command.owner}/${command.repository}: ${command.branch} from $source")
-            }
-
-            is DeleteBranch -> runBlocking {
-                val defaultBranch = client.getRepository(command.owner, command.repository).defaultBranch
-                require(command.branch != defaultBranch) { "Cannot delete the default branch '$defaultBranch'" }
-                client.deleteBranch(command.owner, command.repository, command.branch)
-                println("Deleted ${command.owner}/${command.repository}: ${command.branch}")
-            }
-
+            is Mount -> MountCommandHandler.execute(command, client)
+            is CreateBranch -> CreateBranchCommandHandler.execute(command, client)
+            is DeleteBranch -> DeleteBranchCommandHandler.execute(command, client)
             Help -> Unit
         }
     }
