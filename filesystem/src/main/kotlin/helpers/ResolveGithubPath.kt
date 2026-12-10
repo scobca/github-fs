@@ -1,13 +1,16 @@
 package helpers
 
 import core.configs.FsPath
+import core.configs.MountMetadata
 
 fun resolveGithubPath(path: String): FsPath? {
     if (path == "/") return FsPath.Root
+    if (path == MountMetadata.PATH) return FsPath.Metadata
     if (!path.startsWith('/') || path.endsWith('/') || "//" in path) return null
 
     val parts = path.drop(1).split('/')
     if (parts.any { it.isEmpty() || it == "." || it == ".." }) return null
+    if (parts[0] == MountMetadata.FILE_NAME) return null
 
     return when {
         parts.size == 1 ->

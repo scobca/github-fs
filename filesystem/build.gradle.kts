@@ -13,6 +13,7 @@ dependencies {
 
     implementation(libs.jnr.fuse)
     implementation(libs.kotlinxCoroutines)
+    implementation(libs.kotlinxSerialization)
     testImplementation(kotlin("test"))
 }
 

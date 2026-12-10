@@ -3,6 +3,7 @@ package core
 import core.configs.cache.CachePreferences.CACHE_TTL_NANOS
 import core.configs.FsPath
 import core.configs.GitHubFsConfig
+import core.configs.MountMetadata
 import core.configs.cache.DirectoryKey
 import core.configs.cache.FileKey
 import core.configs.cache.TimedValue
@@ -23,6 +24,8 @@ class NodeProvider(
     private val client: GitHubClient,
     private val config: GitHubFsConfig,
 ) {
+    private val metadataContent = MountMetadata(config.owner).toJson().toByteArray(Charsets.UTF_8)
+    private val metadataInfo = NodeInfo(MountMetadata.FILE_NAME, NodeInfo.Type.FILE, metadataContent.size.toLong())
     private val cacheMutex = Mutex()
     private val fileCacheMutex = Mutex()
     private val repositoryCache = mutableMapOf<String, TimedValue<List<Repository>>>()
@@ -35,6 +38,8 @@ class NodeProvider(
         return try {
             when (fsPath) {
                 FsPath.Root -> NodeInfo("", NodeInfo.Type.DIRECTORY)
+
+                FsPath.Metadata -> metadataInfo
 
                 is FsPath.Repository -> {
                     if (repositories().any { it.name == fsPath.repo }) {
@@ -78,8 +83,10 @@ class NodeProvider(
         return try {
             when (fsPath) {
                 FsPath.Root ->
-                    repositories()
+                    listOf(metadataInfo) + repositories()
                         .map { NodeInfo(it.name, NodeInfo.Type.DIRECTORY) }
+
+                FsPath.Metadata -> throw NotDirectoryException(path)
 
                 is FsPath.Repository -> {
                     if (repositories().none { it.name == fsPath.repo }) throw NoSuchFileException(path)
@@ -148,6 +155,7 @@ class NodeProvider(
 
     suspend fun readFile(path: String): ByteArray {
         val fsPath = resolveGithubPath(path) ?: throw NoSuchFileException(path)
+        if (fsPath == FsPath.Metadata) return metadataContent.copyOf()
         if (fsPath !is FsPath.Content) throw IsDirectoryException(path)
 
         val key = FileKey(fsPath.repo, fsPath.branch, fsPath.path)
