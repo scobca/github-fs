@@ -9,6 +9,7 @@ import org.scobca.app.commands.CreateBranch
 import org.scobca.app.commands.DeleteBranch
 import org.scobca.app.commands.Help
 import org.scobca.app.commands.Mount
+import org.scobca.app.core.GlobalStorage
 import org.scobca.app.core.LaunchOptions
 import org.scobca.githubclient.api.GitHubApiClient
 import org.scobca.githubclient.exception.GitHubClientException
@@ -40,17 +41,18 @@ private fun run(command: Command) {
         println(USAGE)
         return
     }
-    val token = System.getenv("GITHUB_TOKEN")?.takeIf { it.isNotBlank() }
+
+    GlobalStorage.setToken(System.getenv("GITHUB_TOKEN")?.takeIf { it.isNotBlank() })
     if (command !is Mount) {
-        require(token != null) { "GITHUB_TOKEN is required to create or delete branches" }
+        require(GlobalStorage.getToken() != null) { "GITHUB_TOKEN is required to create or delete branches" }
     }
 
-    GitHubApiClient(token = token).use { client ->
+    GitHubApiClient(token = GlobalStorage.getToken()).use { client ->
         when (command) {
             is Mount -> {
                 val (mountPoint, config) = command.options
                 Files.createDirectories(mountPoint)
-                println("GitHub API: " + if (token == null) "anonymous" else "authenticated")
+                println("GitHub API: " + if (GlobalStorage.getToken() == null) "anonymous" else "authenticated")
                 println("Mounting GitHubFS for " + config.owner + " at " + mountPoint)
                 mountFileSystem(mountPoint, NodeProvider(config = config, client = client))
                 println("GitHubFS unmounted")
