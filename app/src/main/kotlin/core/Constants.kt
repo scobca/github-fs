@@ -4,7 +4,9 @@ object Constants {
     const val DEFAULT_OWNER = "scobca"
     const val USAGE = """Usage:
       ghfs [<mount-directory>] [--owner <github-user>]
-      ghfs create branch <repository> <branch> [--from <source-branch>] [--owner <github-user>]
-      ghfs delete branch <repository> <branch> [--owner <github-user>]
+      ghfs create branch [<repository>] <branch> [--from <source-branch>] [--owner <github-user>]
+      ghfs delete branch [<repository>] <branch> [--owner <github-user>]
+
+    Omit <repository> inside a mounted GitHubFS repository to use its owner and repository.
     """
 }

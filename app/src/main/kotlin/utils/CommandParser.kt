@@ -7,16 +7,18 @@ import org.scobca.app.commands.Help
 import org.scobca.app.commands.Mount
 import org.scobca.app.core.Constants.DEFAULT_OWNER
 import org.scobca.app.core.Constants.USAGE
+import org.scobca.app.core.RepositoryContext
 import org.scobca.app.utils.ArgumentsParser.parseArguments
+import java.nio.file.Path
 
 object CommandParser {
-    fun parseCommand(args: Array<String>): Command = when (args.firstOrNull()) {
+    fun parseCommand(args: Array<String>, currentDirectory: Path = Path.of("")): Command = when (args.firstOrNull()) {
         "--help", "-h", "help" -> Help
-        "create", "delete" -> parseBranchCommand(args)
+        "create", "delete" -> parseBranchCommand(args, currentDirectory)
         else -> Mount(parseArguments(args))
     }
 
-    fun parseBranchCommand(args: Array<String>): Command {
+    fun parseBranchCommand(args: Array<String>, currentDirectory: Path = Path.of("")): Command {
         require(args.size >= 2 && args[1] == "branch") { USAGE }
         val create = args[0] == "create"
         val positionals = mutableListOf<String>()
@@ -37,18 +39,24 @@ object CommandParser {
                 }
 
                 else -> {
-                    require(!argument.startsWith("-") && positionals.size < 2) { USAGE }
+                    require(argument.isNotBlank() && !argument.startsWith("-") && positionals.size < 2) { USAGE }
                     positionals += argument
                 }
             }
             index++
         }
 
-        require(positionals.size == 2) { USAGE }
-        return if (create) {
-            CreateBranch(owner ?: DEFAULT_OWNER, positionals[0], positionals[1], from)
+        require(positionals.size in 1..2) { USAGE }
+        val context = if (positionals.size == 2) {
+            RepositoryContext(owner ?: DEFAULT_OWNER, positionals[0])
         } else {
-            DeleteBranch(owner ?: DEFAULT_OWNER, positionals[0], positionals[1])
+            RepositoryContextResolver.resolve(currentDirectory).let { it.copy(owner = owner ?: it.owner) }
+        }
+        val branch = positionals.last()
+        return if (create) {
+            CreateBranch(context.owner, context.repository, branch, from)
+        } else {
+            DeleteBranch(context.owner, context.repository, branch)
         }
     }
 }

@@ -9,6 +9,7 @@ dependencies {
     implementation(project(":github-client"))
     implementation(libs.kotlinxCoroutines)
     runtimeOnly(libs.logback.classic)
+    testImplementation(kotlin("test"))
 }
 
 application {
