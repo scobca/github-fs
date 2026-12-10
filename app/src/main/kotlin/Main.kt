@@ -4,6 +4,11 @@ import core.NodeProvider
 import core.configs.GitHubFsConfig
 import kotlinx.coroutines.runBlocking
 import mountFileSystem
+import org.scobca.app.commands.Command
+import org.scobca.app.commands.CreateBranch
+import org.scobca.app.commands.DeleteBranch
+import org.scobca.app.commands.Help
+import org.scobca.app.commands.Mount
 import org.scobca.app.core.LaunchOptions
 import org.scobca.githubclient.api.GitHubApiClient
 import org.scobca.githubclient.exception.GitHubClientException
@@ -31,18 +36,18 @@ fun main(args: Array<String>) {
 }
 
 private fun run(command: Command) {
-    if (command == Command.Help) {
+    if (command == Help) {
         println(USAGE)
         return
     }
     val token = System.getenv("GITHUB_TOKEN")?.takeIf { it.isNotBlank() }
-    if (command !is Command.Mount) {
+    if (command !is Mount) {
         require(token != null) { "GITHUB_TOKEN is required to create or delete branches" }
     }
 
     GitHubApiClient(token = token).use { client ->
         when (command) {
-            is Command.Mount -> {
+            is Mount -> {
                 val (mountPoint, config) = command.options
                 Files.createDirectories(mountPoint)
                 println("GitHub API: " + if (token == null) "anonymous" else "authenticated")
@@ -51,7 +56,7 @@ private fun run(command: Command) {
                 println("GitHubFS unmounted")
             }
 
-            is Command.CreateBranch -> runBlocking {
+            is CreateBranch -> runBlocking {
                 val source = command.from ?: client.getRepository(command.owner, command.repository).defaultBranch
                 val branches = client.getBranches(command.owner, command.repository)
                 require(branches.none { it.name == command.branch }) {
@@ -63,22 +68,22 @@ private fun run(command: Command) {
                 println("Created ${command.owner}/${command.repository}: ${command.branch} from $source")
             }
 
-            is Command.DeleteBranch -> runBlocking {
+            is DeleteBranch -> runBlocking {
                 val defaultBranch = client.getRepository(command.owner, command.repository).defaultBranch
                 require(command.branch != defaultBranch) { "Cannot delete the default branch '$defaultBranch'" }
                 client.deleteBranch(command.owner, command.repository, command.branch)
                 println("Deleted ${command.owner}/${command.repository}: ${command.branch}")
             }
 
-            Command.Help -> Unit
+            Help -> Unit
         }
     }
 }
 
 private fun parseCommand(args: Array<String>): Command = when (args.firstOrNull()) {
-    "--help", "-h", "help" -> Command.Help
+    "--help", "-h", "help" -> Help
     "create", "delete" -> parseBranchCommand(args)
-    else -> Command.Mount(parseArguments(args))
+    else -> Mount(parseArguments(args))
 }
 
 private fun parseBranchCommand(args: Array<String>): Command {
@@ -111,9 +116,9 @@ private fun parseBranchCommand(args: Array<String>): Command {
 
     require(positionals.size == 2) { USAGE }
     return if (create) {
-        Command.CreateBranch(owner ?: DEFAULT_OWNER, positionals[0], positionals[1], from)
+        CreateBranch(owner ?: DEFAULT_OWNER, positionals[0], positionals[1], from)
     } else {
-        Command.DeleteBranch(owner ?: DEFAULT_OWNER, positionals[0], positionals[1])
+        DeleteBranch(owner ?: DEFAULT_OWNER, positionals[0], positionals[1])
     }
 }
 
@@ -142,11 +147,4 @@ private fun parseArguments(args: Array<String>): LaunchOptions {
         Path.of(mountDirectory ?: "mnt").toAbsolutePath().normalize(),
         GitHubFsConfig(owner ?: DEFAULT_OWNER),
     )
-}
-
-private sealed interface Command {
-    data object Help : Command
-    data class Mount(val options: LaunchOptions) : Command
-    data class CreateBranch(val owner: String, val repository: String, val branch: String, val from: String?) : Command
-    data class DeleteBranch(val owner: String, val repository: String, val branch: String) : Command
 }
