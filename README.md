@@ -10,6 +10,8 @@ GitHubFS mounts a user's public GitHub repositories as a read-only file system. 
 
 The mount point defaults to `mnt`. You can pass another path as the first argument. Set `GITHUB_TOKEN` in the process environment to use authenticated GitHub API requests.
 
+The mount root exposes a read-only virtual `.ghfs.json` file containing the mounted GitHub owner. It contains no token and is used by branch commands to discover the repository from the current directory.
+
 ## Create and delete branches
 
 Branch commands use the GitHub API directly. They do not require the file system to be mounted. The token must have `Contents: write` permission for the target repository.
@@ -18,6 +20,19 @@ Branch commands use the GitHub API directly. They do not require the file system
 ./gradlew :app:run --args='create branch branch-yard feat/example --from main --owner scobca'
 ./gradlew :app:run --args='delete branch branch-yard feat/example --owner scobca'
 ```
+
+Inside a mounted repository, omit the repository argument. Commands work from `mnt/<repository>`, its `branches` directory, a branch root, or any directory within a branch:
+
+```sh
+# After building the launcher and adding its bin directory to PATH:
+cd /path/to/mnt/branch-yard/branches/main/src
+ghfs create branch feat/example
+ghfs delete branch feat/example
+```
+
+The owner comes from the mount's `.ghfs.json`; `--owner` overrides it. Explicit `<repository> <branch>` commands still work from any directory without a mount and use `--owner` or the default owner (`scobca`). At the mount root or outside a mounted repository, the short form reports an error and asks for an explicit repository. Remount GitHubFS after upgrading to expose the metadata file.
+
+Use the installed `ghfs` launcher for commands that depend on the current directory. The Gradle `:app:run` task always uses the project root as its working directory.
 
 `--from` is optional; creation uses the repository's default branch when it is omitted. Pass GitHub branch names such as `feat/example`, not the `%2F` form shown in the mounted file system. Deleting the default branch is refused. The mounted process caches branch listings for five minutes, so changes made by a separate CLI process may take that long to appear until remounting.
 
