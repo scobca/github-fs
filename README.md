@@ -12,6 +12,17 @@ The mount point defaults to `mnt`. You can pass another path as the first argume
 
 The mount root exposes a read-only virtual `.ghfs.json` file containing the mounted GitHub owner. It contains no token and is used by branch commands to discover the repository from the current directory.
 
+## Set up a terminal
+
+In bash or zsh, load the setup script into the current shell:
+
+```sh
+source /path/to/github-fs/setup-ghfs.sh
+ghfs --help
+```
+
+The script builds the launcher if it is missing, adds it to `PATH`, and exports `GITHUB_TOKEN`. An existing token is reused; otherwise, the script prompts with hidden input. The token is not saved to a file. These settings apply to the current terminal and its child processes; source the script again in a new terminal. After changing the application code, rebuild with `./gradlew :app:installDist`.
+
 ## Create and delete branches
 
 Branch commands use the GitHub API directly. They do not require the file system to be mounted. The token must have `Contents: write` permission for the target repository.
