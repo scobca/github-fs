@@ -50,3 +50,33 @@ Use the installed `ghfs` launcher for commands that depend on the current direct
 `--from` is optional; creation uses the repository's default branch when it is omitted. Pass GitHub branch names such as `feat/example`, not the `%2F` form shown in the mounted file system. Deleting the default branch is refused. The mounted process caches branch listings for five minutes, so changes made by a separate CLI process may take that long to appear until remounting.
 
 To build a `ghfs` launcher instead of using Gradle each time, run `./gradlew :app:installDist`. The launcher is generated at `app/build/install/ghfs/bin/ghfs`.
+
+## File mutation API
+
+The `github-client` module supports creating and deleting files through the [GitHub Contents API](https://docs.github.com/en/rest/repos/contents). Call these suspending methods from a coroutine:
+
+```kotlin
+GitHubApiClient(token = System.getenv("GITHUB_TOKEN")).use { client ->
+    val file = client.createFile(
+        owner = "scobca",
+        repository = "branch-yard",
+        branch = "feat/example",
+        path = "notes/hello.txt",
+        content = "Hello!\n".toByteArray(Charsets.UTF_8),
+        message = "Add hello.txt",
+    )
+
+    client.deleteFile(
+        owner = "scobca",
+        repository = "branch-yard",
+        branch = "feat/example",
+        path = file.path,
+        fileSha = requireNotNull(file.sha),
+        message = "Delete hello.txt",
+    )
+}
+```
+
+The branch and commit message are required. Creation accepts raw bytes, encodes them as Base64, and returns a `RepositoryEntry` with the file's blob SHA. It creates a new file and does not overwrite existing files. Deletion requires the current blob SHA, available from `createFile` or `getDirectory`; a commit SHA is not a substitute. Each successful operation creates a commit and requires a token with `Contents: write` permission for the repository.
+
+File mutations on a single client instance run serially. Conflicts with external changes are returned to the caller without automatic retries. These methods are library APIs; the mounted file system remains read-only.
