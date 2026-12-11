@@ -42,6 +42,42 @@ import kotlin.time.Duration.Companion.milliseconds
 
 class FileMutationApiTest {
     @Test
+    fun `update sends the previous blob sha and returns the new revision`() = runBlocking {
+        val bytes = byteArrayOf(0, -1, 42)
+        val engine = MockEngine { request ->
+            assertEquals(HttpMethod.Put, request.method)
+            assertEquals("/repos/owner/repo/contents/notes/file.txt", request.url.encodedPath)
+            val body = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+            assertEquals(setOf("message", "content", "branch", "sha"), body.keys)
+            assertEquals(JsonPrimitive("previous-blob"), body["sha"])
+            assertEquals(JsonPrimitive("feat/example"), body["branch"])
+            assertEquals(JsonPrimitive("Update file"), body["message"])
+            assertContentEquals(bytes, Base64.getDecoder().decode(body.getValue("content").jsonPrimitive.content))
+            respond(createdFile("notes/file.txt", bytes.size), HttpStatusCode.OK, jsonHeaders)
+        }
+        GitHubApiClient(engine = engine).use { client ->
+            val result = client.updateFile("owner", "repo", "feat/example", "notes/file.txt", bytes, "previous-blob", "Update file")
+            assertEquals("blob-sha", result.sha)
+            assertEquals(bytes.size.toLong(), result.size)
+        }
+    }
+
+    @Test
+    fun `update rejects a missing sha and preserves stale sha conflicts`() = runBlocking<Unit> {
+        val engine = MockEngine { respond("""{"message":"SHA mismatch"}""", HttpStatusCode.Conflict, jsonHeaders) }
+        GitHubApiClient(engine = engine).use { client ->
+            assertFailsWith<IllegalArgumentException> {
+                client.updateFile("owner", "repo", "main", "file.txt", byteArrayOf(), " ", "Update file")
+            }
+            val error = assertFailsWith<HttpFailureException> {
+                client.updateFile("owner", "repo", "main", "file.txt", byteArrayOf(), "stale-sha", "Update file")
+            }
+            assertEquals(409, error.status)
+        }
+        assertEquals(1, engine.requestHistory.size)
+    }
+
+    @Test
     fun `create sends binary bytes as base64 and returns file metadata`() = runBlocking {
         val content = byteArrayOf(0, 1, 2, -1, -128, 13, 10)
         val path = "notes/hello #?%.bin"

@@ -11,6 +11,7 @@ import core.entities.NodeInfo
 import helpers.encodeBranchName
 import helpers.resolveGithubPath
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.scobca.githubclient.GitHubClient
 import org.scobca.githubclient.contracts.Branch
 import org.scobca.githubclient.contracts.Repository
@@ -19,6 +20,8 @@ import org.scobca.githubclient.contracts.enums.EntryType
 import org.scobca.githubclient.exception.NotFoundException
 import java.nio.file.NoSuchFileException
 import java.nio.file.NotDirectoryException
+import java.nio.file.ReadOnlyFileSystemException
+import java.io.IOException
 
 class NodeProvider(
     private val client: GitHubClient,
@@ -166,6 +169,51 @@ class NodeProvider(
                 client.getFile(config.owner, fsPath.repo, fsPath.branch, fsPath.path)
             } catch (_: NotFoundException) {
                 throw NoSuchFileException(path)
+            }
+        }
+    }
+
+    suspend fun createFile(path: String, content: ByteArray): RepositoryEntry {
+        val target = resolveGithubPath(path) as? FsPath.Content ?: throw ReadOnlyFileSystemException()
+        val entry = client.createFile(config.owner, target.repo, target.branch, target.path, content, "Create ${target.path}")
+        invalidateAfterMutation(target, content)
+        return entry
+    }
+
+    suspend fun updateFile(path: String, content: ByteArray, fileSha: String): RepositoryEntry {
+        val target = resolveGithubPath(path) as? FsPath.Content ?: throw ReadOnlyFileSystemException()
+        val entry = client.updateFile(config.owner, target.repo, target.branch, target.path, content, fileSha, "Update ${target.path}")
+        invalidateAfterMutation(target, content)
+        return entry
+    }
+
+    suspend fun deleteFile(path: String, fileSha: String? = null) {
+        val target = resolveGithubPath(path) as? FsPath.Content ?: throw ReadOnlyFileSystemException()
+        val parent = target.path.substringBeforeLast('/', missingDelimiterValue = "")
+        val name = target.path.substringAfterLast('/')
+        val entry = directory(target.repo, target.branch, parent).firstOrNull { it.name == name }
+            ?: throw NoSuchFileException(path)
+        when (entry.type) {
+            EntryType.DIRECTORY -> throw IsDirectoryException(path)
+            EntryType.FILE -> Unit
+            else -> throw UnsupportedOperationException("Only regular files can be deleted")
+        }
+        val sha = (fileSha ?: entry.sha)?.takeIf { it.isNotBlank() } ?: throw IOException("GitHub omitted the blob SHA for '$path'")
+        client.deleteFile(config.owner, target.repo, target.branch, target.path, sha, "Delete ${target.path}")
+        invalidateAfterMutation(target)
+    }
+
+    private suspend fun invalidateAfterMutation(target: FsPath.Content, content: ByteArray? = null) {
+        // readFile acquires these locks in the same order.
+        fileCacheMutex.withLock {
+            cacheMutex.withLock {
+                directoryCache.keys.removeAll { it.repo == target.repo && it.branch == target.branch }
+                branchCache.remove(target.repo)
+                val key = FileKey(target.repo, target.branch, target.path)
+                fileCache.remove(key)
+                if (content != null) {
+                    fileCache[key] = TimedValue(content.copyOf(), System.nanoTime() + CACHE_TTL_NANOS)
+                }
             }
         }
     }

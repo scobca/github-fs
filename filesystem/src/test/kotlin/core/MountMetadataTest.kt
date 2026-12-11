@@ -83,6 +83,15 @@ class MountMetadataTest {
             content: ByteArray,
             message: String,
         ): RepositoryEntry = error("Unexpected API call")
+        override suspend fun updateFile(
+            owner: String,
+            repository: String,
+            branch: String,
+            path: String,
+            content: ByteArray,
+            fileSha: String,
+            message: String,
+        ): RepositoryEntry = error("Unexpected API call")
         override suspend fun deleteFile(
             owner: String,
             repository: String,

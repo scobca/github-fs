@@ -25,6 +25,17 @@ interface GitHubClient : AutoCloseable {
         message: String,
     ): RepositoryEntry
 
+    /** Replaces file contents only if its blob SHA still matches the version being edited. */
+    suspend fun updateFile(
+        owner: String,
+        repository: String,
+        branch: String,
+        path: String,
+        content: ByteArray,
+        fileSha: String,
+        message: String,
+    ): RepositoryEntry
+
     /** Deletes a file using its blob SHA, as returned by createFile or getDirectory. */
     suspend fun deleteFile(
         owner: String,

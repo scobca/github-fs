@@ -1,6 +1,6 @@
 # GitHubFS
 
-GitHubFS mounts a user's public GitHub repositories as a read-only file system. Repository contents are available under `/<repository>/branches/<branch>/`. Branch names containing `/` are shown with `%2F` in the mounted path.
+GitHubFS mounts a user's public GitHub repositories as a file system. Repository contents are available under `/<repository>/branches/<branch>/`. Authenticated mounts support creating and deleting regular files inside branches. Branch names containing `/` are shown with `%2F` in the mounted path.
 
 ## Run
 
@@ -12,7 +12,7 @@ The mount point defaults to `mnt`. You can pass another path as the first argume
 
 The mount root exposes a read-only virtual `.ghfs.json` file containing the mounted GitHub owner. It contains no token and is used by branch commands to discover the repository from the current directory.
 
-Files and directories use the mount time for their access, modification, and status-change timestamps (and creation time where supported). These timestamps remain fixed until remounting; they do not represent Git commit dates or track reads.
+Existing files and directories use the mount time for their access, modification, and status-change timestamps (and creation time where supported). Files created during the mount have local timestamps that reflect writes and `touch`; these timestamps reset on remount and do not represent Git commit dates.
 
 ## Set up a terminal
 
@@ -51,6 +51,31 @@ Use the installed `ghfs` launcher for commands that depend on the current direct
 
 To build a `ghfs` launcher instead of using Gradle each time, run `./gradlew :app:installDist`. The launcher is generated at `app/build/install/ghfs/bin/ghfs`.
 
+## Create and delete mounted files
+
+Set `GITHUB_TOKEN` before mounting, with `Contents: write` permission for the target repository:
+
+```sh
+source /path/to/github-fs/setup-ghfs.sh
+ghfs /path/to/mnt --owner scobca
+```
+
+In another terminal, enter an existing branch directory:
+
+```sh
+cd /path/to/mnt/branch-yard/branches/main
+touch empty.txt
+printf 'Hello!\n' > hello.txt
+cat hello.txt
+rm empty.txt hello.txt
+```
+
+New files are buffered locally, visible to reads and directory listings immediately, and committed through GitHub on `flush`/`fsync` or final close. Repeated flushes without changes create no extra commits. Writes may continue through an already open new-file handle after `fsync`; subsequent saves use the returned blob SHA to detect conflicts. Deleting a saved file creates a commit; deleting a never-saved pending file cancels its creation.
+
+If saving fails, the operation reports an error and logs it in the mounting terminal. Pending data remains readable in the current mount and can be copied elsewhere or explicitly retried by opening the file for writing and synchronizing/closing it. Pending data is held in memory (up to 100 MiB per file) and is lost on unmount or process exit.
+
+Without a token, the mount remains read-only. The mount root, repository directories, `branches`, branch roots, and `.ghfs.json` cannot be replaced or deleted through file operations. Existing files can be read and deleted; reopening a saved file for editing, creating directories, renaming, links, and permission changes are not supported yet. Remount after upgrading to enable the new FUSE callbacks.
+
 ## File mutation API
 
 The `github-client` module supports creating and deleting files through the [GitHub Contents API](https://docs.github.com/en/rest/repos/contents). Call these suspending methods from a coroutine:
@@ -79,4 +104,4 @@ GitHubApiClient(token = System.getenv("GITHUB_TOKEN")).use { client ->
 
 The branch and commit message are required. Creation accepts raw bytes, encodes them as Base64, and returns a `RepositoryEntry` with the file's blob SHA. It creates a new file and does not overwrite existing files. Deletion requires the current blob SHA, available from `createFile` or `getDirectory`; a commit SHA is not a substitute. Each successful operation creates a commit and requires a token with `Contents: write` permission for the repository.
 
-File mutations on a single client instance run serially. Conflicts with external changes are returned to the caller without automatic retries. These methods are library APIs; the mounted file system remains read-only.
+`updateFile` accepts the same arguments as `createFile` plus the current `fileSha` and returns updated metadata. FUSE uses it when an open newly created file is written again after synchronization. File mutations on a single client instance run serially. Conflicts with external changes are returned to the caller without automatic retries.

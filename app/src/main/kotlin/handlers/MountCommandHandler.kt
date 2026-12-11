@@ -16,7 +16,9 @@ object MountCommandHandler : CommandHandler<Mount> {
         println("GitHub API: " + if (GlobalStorage.getToken() == null) "anonymous" else "authenticated")
         println("Mounting GitHubFS for " + config.owner + " at " + mountPoint)
 
-        mountFileSystem(mountPoint, NodeProvider(config = config, client = client))
+        val writable = GlobalStorage.getToken() != null
+        println("File operations: " + if (writable) "create/delete enabled" else "read-only (set GITHUB_TOKEN to enable create/delete)")
+        mountFileSystem(mountPoint, NodeProvider(config = config, client = client), writable = writable)
 
         println("GitHubFS unmounted")
     }

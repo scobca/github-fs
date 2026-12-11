@@ -32,6 +32,7 @@ import org.scobca.githubclient.api.dto.EntryDto
 import org.scobca.githubclient.api.dto.IssueDto
 import org.scobca.githubclient.api.dto.RepositoryDto
 import org.scobca.githubclient.api.requests.CreateFileRequest
+import org.scobca.githubclient.api.requests.UpdateFileRequest
 import org.scobca.githubclient.api.requests.CreateReferenceRequest
 import org.scobca.githubclient.api.requests.DeleteFileRequest
 import org.scobca.githubclient.contracts.Branch
@@ -148,6 +149,34 @@ class GitHubApiClient(
 
         return fileMutationMutex.withLock {
             request(setOf(HttpStatusCode.Created)) {
+                http.put("https://api.github.com") {
+                    url { appendPathSegments(segments, encodeSlash = true) }
+                    header(HttpHeaders.Accept, "application/vnd.github+json")
+                    header(HttpHeaders.ContentType, "application/json")
+                    setBody(body)
+                }
+            }.body<CreateFileResponseDto>().content.toModel()
+        }
+    }
+
+    override suspend fun updateFile(
+        owner: String,
+        repository: String,
+        branch: String,
+        path: String,
+        content: ByteArray,
+        fileSha: String,
+        message: String,
+    ): RepositoryEntry {
+        require(path.isNotBlank()) { "A file path is required" }
+        require(fileSha.isNotBlank()) { "A file blob SHA is required" }
+        require(message.isNotBlank()) { "A commit message is required" }
+        val targetBranch = branchSegments(branch).joinToString("/")
+        val segments = contentsPath(owner, repository, path)
+        val body = UpdateFileRequest(message, Base64.getEncoder().encodeToString(content), targetBranch, fileSha)
+
+        return fileMutationMutex.withLock {
+            request(setOf(HttpStatusCode.OK)) {
                 http.put("https://api.github.com") {
                     url { appendPathSegments(segments, encodeSlash = true) }
                     header(HttpHeaders.Accept, "application/vnd.github+json")
