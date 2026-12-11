@@ -17,6 +17,9 @@ internal class InMemoryGitHubClient : GitHubClient {
     val creations = mutableListOf<Mutation>()
     val updates = mutableListOf<Mutation>()
     val deletions = mutableListOf<Mutation>()
+    data class Rename(val branch: String, val path: String, val newPath: String)
+    val renames = mutableListOf<Rename>()
+    var renameFailure: RuntimeException? = null
     var createFailure: RuntimeException? = null
     var deleteFailure: RuntimeException? = null
     var createAttempts = 0
@@ -81,6 +84,16 @@ internal class InMemoryGitHubClient : GitHubClient {
     }
 
     override suspend fun createBranch(owner: String, repository: String, branch: String, commitSha: String): Unit = error("Unexpected branch mutation")
+    override suspend fun renameFile(owner: String, repository: String, branch: String, path: String, newPath: String, fileSha: String, message: String, destinationSha: String?): RepositoryEntry {
+        check(owner == "owner" && repository == "repo")
+        renameFailure?.let { throw it }
+        val source = files[branch to path] ?: throw NotFoundException()
+        if (source.sha != fileSha || files[branch to newPath]?.sha != destinationSha) throw HttpFailureException(409, "SHA mismatch")
+        files.remove(branch to path)
+        files[branch to newPath] = source
+        renames += Rename(branch, path, newPath)
+        return RepositoryEntry(newPath.substringAfterLast('/'), newPath, EntryType.FILE, source.content.size.toLong(), source.sha)
+    }
     override suspend fun deleteBranch(owner: String, repository: String, branch: String): Unit = error("Unexpected branch mutation")
     override suspend fun getIssues(owner: String, repository: String, state: IssueState): List<Issue> = emptyList()
     override fun close() = Unit

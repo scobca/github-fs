@@ -21,7 +21,7 @@ class FileMutationService(
     val writable: Boolean = false,
 ) {
     private class FileState(
-        val path: String,
+        var path: String,
         var content: ByteArray,
         var timestamps: NodeTimestamps?,
         var committed: Boolean,
@@ -171,6 +171,68 @@ class FileMutationService(
 
     /** libFUSE renames an open file before unlinking it. Never publish that temporary name to GitHub. */
     suspend fun hideForUnlink(oldpath: String, newpath: String) = mutex.withLock {
+        hideLocked(oldpath, newpath)
+    }
+
+    suspend fun rename(oldpath: String, newpath: String) = mutex.withLock {
+        if (isHiddenName(newpath)) return@withLock hideLocked(oldpath, newpath)
+        requireWritableContent(oldpath)
+        requireWritableContent(newpath)
+        if (isHiddenName(oldpath)) throw UnsupportedOperationException("The .fuse_hidden namespace is reserved")
+        val source = resolveGithubPath(oldpath) as FsPath.Content
+        val target = resolveGithubPath(newpath) as FsPath.Content
+        if (source.repo != target.repo || source.branch != target.branch) {
+            throw FsOperationException(ErrorCodes.EXDEV(), "Cannot rename across repositories or branches")
+        }
+        requireDirectory(parent(oldpath))
+        val sourceInfo = lookupLocked(oldpath) ?: throw NoSuchFileException(oldpath)
+        if (sourceInfo.type != NodeInfo.Type.FILE) throw UnsupportedOperationException("Only regular files can be renamed")
+        if (oldpath == newpath) return@withLock
+        requireDirectory(parent(newpath))
+        val destinationInfo = lookupLocked(newpath)
+        if (destinationInfo?.type == NodeInfo.Type.DIRECTORY) throw IsDirectoryException(newpath)
+        val sourceFile = localFile(oldpath)
+        val destinationFile = localFile(newpath)
+        val destinationSha = when {
+            destinationFile != null && !destinationFile.committed -> null
+            destinationInfo == null -> null
+            else -> destinationFile?.blobSha ?: nodeProvider.fileEntry(newpath).sha
+                ?: throw IOException("GitHub omitted the blob SHA for '$newpath'")
+        }
+        val sourceStates = (listOfNotNull(sourceFile) + handles.values.map { it.file }
+            .filter { it.path == oldpath && it.linked }).distinct()
+        val destinationStates = (listOfNotNull(destinationFile) + handles.values.map { it.file }
+            .filter { it.path == newpath && it.linked }).distinct()
+
+        if (sourceFile == null || sourceFile.committed) {
+            if (sourceFile != null) save(sourceFile)
+            nodeProvider.renameFile(oldpath, newpath, sourceFile?.blobSha, destinationSha)
+        }
+
+        // Change the local namespace only after the remote operation succeeds.
+        pending.remove(oldpath)
+        pending.remove(newpath)
+        destinationStates.forEach { it.linked = false }
+        val times = timestamps.remove(oldpath)?.copy(changedAt = Instant.now())
+        timestamps.remove(newpath)
+        if (times != null) timestamps[newpath] = times
+        sourceStates.forEach {
+            it.path = newpath
+            it.timestamps = times ?: it.timestamps
+            it.saveFailed = false
+        }
+        if (sourceFile != null && !sourceFile.committed) {
+            sourceFile.committed = destinationSha != null
+            sourceFile.blobSha = destinationSha
+            pending[newpath] = sourceFile
+        }
+        rememberParents(oldpath)
+        rememberParents(newpath)
+        directoryChanged(parent(oldpath))
+        directoryChanged(parent(newpath))
+    }
+
+    private suspend fun hideLocked(oldpath: String, newpath: String) {
         requireWritableContent(oldpath)
         requireWritableContent(newpath)
         if (!isHiddenName(newpath) || parent(oldpath) != parent(newpath)) {

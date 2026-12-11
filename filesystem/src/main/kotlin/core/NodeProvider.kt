@@ -203,6 +203,29 @@ class NodeProvider(
         invalidateAfterMutation(target)
     }
 
+    suspend fun fileEntry(path: String): RepositoryEntry {
+        val target = resolveGithubPath(path) as? FsPath.Content ?: throw ReadOnlyFileSystemException()
+        val parent = target.path.substringBeforeLast('/', missingDelimiterValue = "")
+        val entry = directory(target.repo, target.branch, parent).firstOrNull { it.name == target.path.substringAfterLast('/') }
+            ?: throw NoSuchFileException(path)
+        if (entry.type == EntryType.DIRECTORY) throw IsDirectoryException(path)
+        if (entry.type != EntryType.FILE) throw UnsupportedOperationException("Only regular files can be renamed")
+        return entry
+    }
+
+    suspend fun renameFile(path: String, newPath: String, fileSha: String?, destinationSha: String?): RepositoryEntry {
+        val source = resolveGithubPath(path) as? FsPath.Content ?: throw ReadOnlyFileSystemException()
+        val target = resolveGithubPath(newPath) as? FsPath.Content ?: throw ReadOnlyFileSystemException()
+        require(source.repo == target.repo && source.branch == target.branch) { "Files must belong to the same repository and branch" }
+        val sha = (fileSha ?: fileEntry(path).sha)?.takeIf { it.isNotBlank() }
+            ?: throw IOException("GitHub omitted the blob SHA for '$path'")
+        val entry = client.renameFile(config.owner, source.repo, source.branch, source.path, target.path, sha,
+            "Rename ${source.path} to ${target.path}", destinationSha)
+        invalidateAfterMutation(source)
+        invalidateAfterMutation(target)
+        return entry
+    }
+
     private suspend fun invalidateAfterMutation(target: FsPath.Content, content: ByteArray? = null) {
         // readFile acquires these locks in the same order.
         fileCacheMutex.withLock {

@@ -47,4 +47,16 @@ interface GitHubClient : AutoCloseable {
     )
 
     suspend fun getIssues(owner: String, repository: String, state: IssueState = IssueState.OPEN): List<Issue>
+
+    /** Moves a regular file in one commit, checking both the source and destination revisions. */
+    suspend fun renameFile(
+        owner: String,
+        repository: String,
+        branch: String,
+        path: String,
+        newPath: String,
+        fileSha: String,
+        message: String,
+        destinationSha: String? = null,
+    ): RepositoryEntry
 }

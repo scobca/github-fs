@@ -12,6 +12,7 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.put
+import io.ktor.client.request.patch
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
@@ -31,15 +32,25 @@ import org.scobca.githubclient.api.dto.CreateFileResponseDto
 import org.scobca.githubclient.api.dto.EntryDto
 import org.scobca.githubclient.api.dto.IssueDto
 import org.scobca.githubclient.api.dto.RepositoryDto
+import org.scobca.githubclient.api.dto.GitObjectDto
+import org.scobca.githubclient.api.dto.GitReferenceDto
+import org.scobca.githubclient.api.dto.GitCommitDto
+import org.scobca.githubclient.api.dto.GitTreeDto
+import org.scobca.githubclient.api.dto.GitTreeEntryDto
 import org.scobca.githubclient.api.requests.CreateFileRequest
 import org.scobca.githubclient.api.requests.UpdateFileRequest
 import org.scobca.githubclient.api.requests.CreateReferenceRequest
 import org.scobca.githubclient.api.requests.DeleteFileRequest
+import org.scobca.githubclient.api.requests.CreateTreeRequest
+import org.scobca.githubclient.api.requests.TreeChange
+import org.scobca.githubclient.api.requests.CreateGitCommitRequest
+import org.scobca.githubclient.api.requests.UpdateReferenceRequest
 import org.scobca.githubclient.contracts.Branch
 import org.scobca.githubclient.contracts.Issue
 import org.scobca.githubclient.contracts.Repository
 import org.scobca.githubclient.contracts.RepositoryEntry
 import org.scobca.githubclient.contracts.enums.IssueState
+import org.scobca.githubclient.contracts.enums.EntryType
 import org.scobca.githubclient.exception.ForbiddenException
 import org.scobca.githubclient.exception.HttpFailureException
 import org.scobca.githubclient.exception.NetworkException
@@ -211,6 +222,102 @@ class GitHubApiClient(
                 }
             }
         }
+    }
+
+    override suspend fun renameFile(
+        owner: String,
+        repository: String,
+        branch: String,
+        path: String,
+        newPath: String,
+        fileSha: String,
+        message: String,
+        destinationSha: String?,
+    ): RepositoryEntry {
+        require(path.isNotBlank() && newPath.isNotBlank()) { "Both file paths are required" }
+        path.split('/').forEach(::segment)
+        newPath.split('/').forEach(::segment)
+        require(fileSha.isNotBlank()) { "A file blob SHA is required" }
+        require(destinationSha == null || destinationSha.isNotBlank()) { "Invalid destination blob SHA" }
+        require(message.isNotBlank()) { "A commit message is required" }
+        val branchPath = branchSegments(branch)
+        val git = listOf("repos", segment(owner), segment(repository), "git")
+
+        return fileMutationMutex.withLock {
+            val head = get(git + listOf("ref", "heads") + branchPath).body<GitReferenceDto>().target.sha
+            val root = get(git + listOf("commits", segment(head))).body<GitCommitDto>().tree.sha
+            val trees = mutableMapOf<String, GitTreeDto>()
+            val source = treeEntry(git, root, path, trees) ?: throw NotFoundException()
+            require(source.type == "blob" && source.mode in setOf("100644", "100755")) { "Only regular files can be renamed" }
+            if (source.sha != fileSha) throw HttpFailureException(409, "Source file changed")
+            val result = RepositoryEntry(newPath.substringAfterLast('/'), newPath, EntryType.FILE, source.size, source.sha)
+            if (path == newPath) return@withLock result
+            val destination = treeEntry(git, root, newPath, trees)
+            if (destination?.sha != destinationSha || destination != null && (destination.type != "blob" || destination.mode !in setOf("100644", "100755"))) {
+                throw HttpFailureException(409, "Destination file changed")
+            }
+            val tree = request(setOf(HttpStatusCode.Created)) {
+                http.post("https://api.github.com") {
+                    url { appendPathSegments(git + "trees", encodeSlash = true) }
+                    header(HttpHeaders.Accept, "application/vnd.github+json")
+                    header(HttpHeaders.ContentType, "application/json")
+                    setBody(CreateTreeRequest(root, listOf(
+                        removalChange(root, path, newPath, source, trees),
+                        TreeChange(newPath, source.mode, "blob", source.sha),
+                    )))
+                }
+            }.body<GitObjectDto>().sha
+            val commit = request(setOf(HttpStatusCode.Created)) {
+                http.post("https://api.github.com") {
+                    url { appendPathSegments(git + "commits", encodeSlash = true) }
+                    header(HttpHeaders.Accept, "application/vnd.github+json")
+                    header(HttpHeaders.ContentType, "application/json")
+                    setBody(CreateGitCommitRequest(message, tree, listOf(head)))
+                }
+            }.body<GitObjectDto>().sha
+            request(setOf(HttpStatusCode.OK)) {
+                http.patch("https://api.github.com") {
+                    url { appendPathSegments(git + listOf("refs", "heads") + branchPath, encodeSlash = true) }
+                    header(HttpHeaders.Accept, "application/vnd.github+json")
+                    header(HttpHeaders.ContentType, "application/json")
+                    setBody(UpdateReferenceRequest(commit, force = false))
+                }
+            }
+            result
+        }
+    }
+
+    private suspend fun treeEntry(git: List<String>, root: String, path: String, cache: MutableMap<String, GitTreeDto>): GitTreeEntryDto? {
+        var sha = root
+        val parts = path.split('/')
+        for ((index, name) in parts.withIndex()) {
+            val tree = cache[sha] ?: get(git + listOf("trees", segment(sha))).body<GitTreeDto>().also { cache[sha] = it }
+            if (tree.truncated) throw HttpFailureException(409, "Cannot safely rename using a truncated Git tree")
+            val entry = tree.tree.firstOrNull { it.path == name } ?: return null
+            if (index == parts.lastIndex) return entry
+            if (entry.type != "tree") throw HttpFailureException(409, "A parent path is not a directory")
+            sha = entry.sha
+        }
+        return null
+    }
+
+    private fun removalChange(root: String, path: String, newPath: String, source: GitTreeEntryDto, trees: Map<String, GitTreeDto>): TreeChange {
+        val ancestors = mutableListOf<Pair<String, GitTreeEntryDto>>()
+        var sha = root
+        var prefix = ""
+        for (part in path.split('/').dropLast(1)) {
+            val entry = trees.getValue(sha).tree.first { it.path == part }
+            prefix = if (prefix.isEmpty()) part else "$prefix/$part"
+            ancestors += prefix to entry
+            sha = entry.sha
+        }
+        var removal = TreeChange(path, source.mode, "blob", null)
+        // Avoid committing empty ancestor trees when moving their only file elsewhere.
+        for ((directory, entry) in ancestors.asReversed()) {
+            if (trees.getValue(entry.sha).tree.size != 1 || newPath.startsWith("$directory/")) break
+            removal = TreeChange(directory, entry.mode, "tree", null)
+        }
+        return removal
     }
 
     override suspend fun getIssues(owner: String, repository: String, state: IssueState): List<Issue> =

@@ -174,7 +174,7 @@ internal class FileSystem(
 
     // FuseStubFS reports success for several unimplemented mutations. Reject them explicitly.
     override fun rename(oldpath: String, newpath: String): Int = fuseCall {
-        runBlocking { files.hideForUnlink(oldpath, newpath) }
+        runBlocking { files.rename(oldpath, newpath) }
         0
     }
     override fun link(oldpath: String, newpath: String): Int = unsupportedMutation()
