@@ -103,6 +103,31 @@ class CommandParserTest {
     }
 
     @Test
+    fun `repository and branch options accept a raw branch name in either order`() {
+        val options = ArgumentsParser.parseArguments(arrayOf(
+            "--branch", "feature/one", "mnt", "--repo", "other/a.repo", "--commit-mode", "manual",
+        ))
+        assertEquals("other", options.config.owner)
+        assertEquals("a.repo", options.config.repository)
+        assertEquals("feature/one", options.config.branch)
+        assertEquals(CommitMode.MANUAL, options.commitMode)
+        assertEquals("/a.repo", ArgumentsParser.parseArguments(arrayOf("--repo", "other/a.repo")).config.root)
+    }
+
+    @Test
+    fun `mount options reject ambiguous or invalid targets`() {
+        for (args in listOf(
+            arrayOf("--repo"), arrayOf("--repo", "repo"), arrayOf("--repo", "/repo"),
+            arrayOf("--repo", "owner/.."), arrayOf("--repo", "owner/repo/path"),
+            arrayOf("--repo", "a/b", "--owner", "a"), arrayOf("--repo", "a/b", "--repo", "a/c"),
+            arrayOf("--branch", "main"), arrayOf("--repo", "a/b", "--branch", "../other"),
+            arrayOf("--repo", "a/b", "--branch", "a", "--branch", "b"),
+        )) {
+            assertFailsWith<IllegalArgumentException> { ArgumentsParser.parseArguments(args) }
+        }
+    }
+
+    @Test
     fun `mount flags default to auto and reject ambiguous modes`() {
         assertEquals(CommitMode.AUTO, ArgumentsParser.parseArguments(emptyArray()).commitMode)
         assertEquals(CommitMode.AUTO, ArgumentsParser.parseArguments(arrayOf("--commit-mode", "auto")).commitMode)

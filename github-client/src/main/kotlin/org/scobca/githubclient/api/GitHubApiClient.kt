@@ -94,6 +94,11 @@ class GitHubApiClient(
     override suspend fun getRepository(owner: String, name: String): Repository =
         get(listOf("repos", segment(owner), segment(name))).body<RepositoryDto>().toModel()
 
+    override suspend fun getBranch(owner: String, repository: String, name: String): Branch {
+        val path = listOf("repos", segment(owner), segment(repository), "git", "ref", "heads") + branchSegments(name)
+        return Branch(name, get(path).body<GitReferenceDto>().target.sha)
+    }
+
     override suspend fun getBranches(owner: String, repository: String): List<Branch> =
         pages<BranchDto>(listOf("repos", segment(owner), segment(repository), "branches"))
             .map { Branch(it.name, it.commit.sha) }

@@ -2,6 +2,7 @@ package org.scobca.app.utils
 
 import core.configs.FsPath
 import core.configs.MountMetadata
+import helpers.encodeBranchName
 import helpers.resolveGithubPath
 import org.scobca.app.commands.Sync
 import org.scobca.app.core.RepositoryContext
@@ -13,6 +14,7 @@ object RepositoryContextResolver {
     fun resolve(currentDirectory: Path = Path.of("")): RepositoryContext {
         val (root, relative) = mountedPath(currentDirectory)
         val metadata = readMetadata(root.resolve(MountMetadata.FILE_NAME))
+        metadata.repository?.let { return RepositoryContext(metadata.owner, it) }
         val repository = when (val path = resolveGithubPath("/$relative")) {
             is FsPath.Repository -> path.repo
             is FsPath.Branches -> path.repo
@@ -25,11 +27,15 @@ object RepositoryContextResolver {
 
     fun syncCommand(currentDirectory: Path): Sync {
         val (root, relative) = mountedPath(currentDirectory)
-        readMetadata(root.resolve(MountMetadata.FILE_NAME))
-        require(relative.nameCount >= 3 && resolveGithubPath("/${relative.subpath(0, 3)}") is FsPath.BranchRoot) {
+        val metadata = readMetadata(root.resolve(MountMetadata.FILE_NAME))
+        metadata.branch?.let { return Sync(root, encodeBranchName(it)) }
+        val repository = metadata.repository
+        val path = if (repository == null) relative else Path.of(repository).resolve(relative)
+        require(path.nameCount >= 3 && resolveGithubPath("/${path.subpath(0, 3)}") is FsPath.BranchRoot) {
             "Run ghfs sync inside a mounted GitHubFS branch"
         }
-        return Sync(root.resolve(relative.getName(0)), relative.getName(2).toString())
+        val repoRoot = if (repository == null) root.resolve(path.getName(0)) else root
+        return Sync(repoRoot, path.getName(2).toString())
     }
 
     private fun mountedPath(currentDirectory: Path): Pair<Path, Path> {

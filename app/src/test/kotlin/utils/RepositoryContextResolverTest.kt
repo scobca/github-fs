@@ -1,6 +1,7 @@
 package org.scobca.app.utils
 
 import core.configs.MountMetadata
+import org.scobca.app.commands.Sync
 import org.junit.jupiter.api.io.TempDir
 import org.scobca.app.core.RepositoryContext
 import java.nio.file.Files
@@ -63,6 +64,26 @@ class RepositoryContextResolverTest {
             Files.writeString(mount.resolve(MountMetadata.FILE_NAME), content)
             val error = assertFailsWith<IllegalArgumentException> { RepositoryContextResolver.resolve(directory) }
             assertTrue(error.message.orEmpty().contains("Invalid GitHubFS metadata"))
+        }
+    }
+
+    @Test
+    fun `repo mount resolves commands at root and sync only inside a branch`() {
+        val root = mount().toRealPath()
+        Files.writeString(root.resolve(MountMetadata.FILE_NAME), MountMetadata("owner", "repo").toJson())
+        assertEquals(RepositoryContext("owner", "repo"), RepositoryContextResolver.resolve(root))
+        assertFailsWith<IllegalArgumentException> { RepositoryContextResolver.syncCommand(root) }
+        val dir = Files.createDirectories(root.resolve("branches/feat%2Fexample/src"))
+        assertEquals(Sync(root, "feat%2Fexample"), RepositoryContextResolver.syncCommand(dir))
+    }
+
+    @Test
+    fun `flat mount resolves branch even in a directory resembling another repository`() {
+        val root = mount().toRealPath()
+        Files.writeString(root.resolve(MountMetadata.FILE_NAME), MountMetadata("owner", "repo", "feat/example").toJson())
+        for (dir in listOf(root, Files.createDirectories(root.resolve("other/branches/main")))) {
+            assertEquals(RepositoryContext("owner", "repo"), RepositoryContextResolver.resolve(dir))
+            assertEquals(Sync(root, "feat%2Fexample"), RepositoryContextResolver.syncCommand(dir))
         }
     }
 

@@ -14,7 +14,8 @@ object MountCommandHandler : CommandHandler<Mount> {
         Files.createDirectories(mountPoint)
 
         println("GitHub API: " + if (GlobalStorage.getToken() == null) "anonymous" else "authenticated")
-        println("Mounting GitHubFS for " + config.owner + " at " + mountPoint)
+        val target = listOfNotNull(config.owner, config.repository, config.branch).joinToString("/")
+        println("Mounting GitHubFS for $target at $mountPoint")
 
         val writable = GlobalStorage.getToken() != null
         println("File operations: " + if (writable) "writable (commit mode: $mode)" else "read-only (set GITHUB_TOKEN to enable writes)")

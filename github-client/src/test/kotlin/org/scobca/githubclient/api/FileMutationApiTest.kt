@@ -42,6 +42,20 @@ import kotlin.time.Duration.Companion.milliseconds
 
 class FileMutationApiTest {
     @Test
+    fun `selected branch is fetched directly and preserves slash and percent`() = runBlocking<Unit> {
+        val engine = MockEngine { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            assertEquals("/repos/owner/repo/git/ref/heads/feat/a%25b", request.url.encodedPath)
+            respond("""{"object":{"sha":"abc"}}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+        GitHubApiClient(engine = engine).use { client ->
+            val branch = client.getBranch("owner", "repo", "feat/a%b")
+            assertEquals("feat/a%b", branch.name)
+            assertEquals("abc", branch.commitSha)
+        }
+    }
+
+    @Test
     fun `update sends the previous blob sha and returns the new revision`() = runBlocking {
         val bytes = byteArrayOf(0, -1, 42)
         val engine = MockEngine { request ->

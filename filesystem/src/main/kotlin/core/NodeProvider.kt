@@ -26,9 +26,9 @@ import java.io.IOException
 
 class NodeProvider(
     private val client: GitHubClient,
-    private val config: GitHubFsConfig,
+    internal val config: GitHubFsConfig,
 ) {
-    private val metadataContent = MountMetadata(config.owner).toJson().toByteArray(Charsets.UTF_8)
+    private val metadataContent = MountMetadata(config.owner, config.repository, config.branch).toJson().toByteArray(Charsets.UTF_8)
     private val metadataInfo = NodeInfo(MountMetadata.FILE_NAME, NodeInfo.Type.FILE, metadataContent.size.toLong())
     private val cacheMutex = Mutex()
     private val fileCacheMutex = Mutex()
@@ -46,13 +46,13 @@ class NodeProvider(
                 FsPath.Metadata -> metadataInfo
 
                 is FsPath.Repository -> {
-                    if (repositories().any { it.name == fsPath.repo }) {
+                    if (hasRepository(fsPath.repo)) {
                         NodeInfo(fsPath.repo, NodeInfo.Type.DIRECTORY)
                     } else null
                 }
 
                 is FsPath.Branches -> {
-                    if (repositories().any { it.name == fsPath.repo }) {
+                    if (hasRepository(fsPath.repo)) {
                         NodeInfo("branches", NodeInfo.Type.DIRECTORY)
                     } else null
                 }
@@ -93,7 +93,7 @@ class NodeProvider(
                 FsPath.Metadata -> throw NotDirectoryException(path)
 
                 is FsPath.Repository -> {
-                    if (repositories().none { it.name == fsPath.repo }) throw NoSuchFileException(path)
+                    if (!hasRepository(fsPath.repo)) throw NoSuchFileException(path)
                     listOf(NodeInfo("branches", NodeInfo.Type.DIRECTORY))
                 }
 
@@ -128,11 +128,22 @@ class NodeProvider(
             }
         }
 
+    private suspend fun hasRepository(name: String) =
+        repositories().any { it.name.equals(name, ignoreCase = config.repository != null) }
+
     private suspend fun repositories(): List<Repository> =
-        cached(repositoryCache, config.owner) { client.getRepositories(config.owner) }
+        cached(repositoryCache, config.owner) {
+            val repo = config.repository
+            if (repo == null) client.getRepositories(config.owner)
+            else listOf(client.getRepository(config.owner, repo))
+        }
 
     private suspend fun branches(repo: String): List<Branch> =
-        cached(branchCache, repo) { client.getBranches(config.owner, repo) }
+        cached(branchCache, repo) {
+            val branch = config.branch
+            if (branch == null) client.getBranches(config.owner, repo)
+            else listOf(client.getBranch(config.owner, repo, branch))
+        }
 
     private suspend fun directory(repo: String, branch: String, path: String): List<RepositoryEntry> =
         cached(directoryCache, DirectoryKey(repo, branch, path)) {

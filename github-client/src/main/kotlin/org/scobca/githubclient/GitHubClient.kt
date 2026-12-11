@@ -12,6 +12,10 @@ data class FileChange(val expectedSha: String?, val content: ByteArray?, val mod
 interface GitHubClient : AutoCloseable {
     suspend fun getRepositories(owner: String): List<Repository>
     suspend fun getRepository(owner: String, name: String): Repository
+    suspend fun getBranch(owner: String, repository: String, name: String): Branch =
+        getBranches(owner, repository).firstOrNull { it.name == name }
+            ?: throw org.scobca.githubclient.exception.NotFoundException()
+
     suspend fun getBranches(owner: String, repository: String): List<Branch>
     suspend fun createBranch(owner: String, repository: String, branch: String, commitSha: String)
     suspend fun deleteBranch(owner: String, repository: String, branch: String)
