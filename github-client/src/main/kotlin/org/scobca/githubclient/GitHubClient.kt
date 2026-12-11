@@ -14,5 +14,26 @@ interface GitHubClient : AutoCloseable {
     suspend fun deleteBranch(owner: String, repository: String, branch: String)
     suspend fun getDirectory(owner: String, repository: String, ref: String, path: String = ""): List<RepositoryEntry>
     suspend fun getFile(owner: String, repository: String, ref: String, path: String): ByteArray
+
+    /** Creates a new file from raw bytes and returns its metadata, including the blob SHA. */
+    suspend fun createFile(
+        owner: String,
+        repository: String,
+        branch: String,
+        path: String,
+        content: ByteArray,
+        message: String,
+    ): RepositoryEntry
+
+    /** Deletes a file using its blob SHA, as returned by createFile or getDirectory. */
+    suspend fun deleteFile(
+        owner: String,
+        repository: String,
+        branch: String,
+        path: String,
+        fileSha: String,
+        message: String,
+    )
+
     suspend fun getIssues(owner: String, repository: String, state: IssueState = IssueState.OPEN): List<Issue>
 }

@@ -11,6 +11,7 @@ import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
@@ -19,12 +20,15 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.appendPathSegments
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.scobca.githubclient.GitHubClient
 import org.scobca.githubclient.api.dto.BranchDto
+import org.scobca.githubclient.api.dto.CreateFileResponseDto
 import org.scobca.githubclient.api.dto.EntryDto
 import org.scobca.githubclient.api.dto.IssueDto
 import org.scobca.githubclient.api.dto.RepositoryDto
@@ -40,11 +44,13 @@ import org.scobca.githubclient.exception.NotFoundException
 import org.scobca.githubclient.exception.RateLimitedException
 import org.scobca.githubclient.exception.UnauthorizedException
 import java.io.IOException
+import java.util.Base64
 
 class GitHubApiClient(
     token: String? = null,
     engine: HttpClientEngine = CIO.create(),
 ) : GitHubClient {
+    private val fileMutationMutex = Mutex()
     private val http = HttpClient(engine) {
         install(ContentNegotiation) {
             json(Json { ignoreUnknownKeys = true })
@@ -120,6 +126,58 @@ class GitHubApiClient(
             mapOf("ref" to ref),
             "application/vnd.github.raw+json",
         ).body()
+    }
+
+    override suspend fun createFile(
+        owner: String,
+        repository: String,
+        branch: String,
+        path: String,
+        content: ByteArray,
+        message: String,
+    ): RepositoryEntry {
+        require(path.isNotBlank()) { "A file path is required" }
+        require(message.isNotBlank()) { "A commit message is required" }
+        val targetBranch = branchSegments(branch).joinToString("/")
+        val segments = contentsPath(owner, repository, path)
+        val body = CreateFileRequest(message, Base64.getEncoder().encodeToString(content), targetBranch)
+
+        return fileMutationMutex.withLock {
+            request(setOf(HttpStatusCode.Created)) {
+                http.put("https://api.github.com") {
+                    url { appendPathSegments(segments, encodeSlash = true) }
+                    header(HttpHeaders.Accept, "application/vnd.github+json")
+                    header(HttpHeaders.ContentType, "application/json")
+                    setBody(body)
+                }
+            }.body<CreateFileResponseDto>().content.toModel()
+        }
+    }
+
+    override suspend fun deleteFile(
+        owner: String,
+        repository: String,
+        branch: String,
+        path: String,
+        fileSha: String,
+        message: String,
+    ) {
+        require(path.isNotBlank()) { "A file path is required" }
+        require(fileSha.isNotBlank()) { "A file blob SHA is required" }
+        require(message.isNotBlank()) { "A commit message is required" }
+        val targetBranch = branchSegments(branch).joinToString("/")
+        val segments = contentsPath(owner, repository, path)
+
+        fileMutationMutex.withLock {
+            request(setOf(HttpStatusCode.OK)) {
+                http.delete("https://api.github.com") {
+                    url { appendPathSegments(segments, encodeSlash = true) }
+                    header(HttpHeaders.Accept, "application/vnd.github+json")
+                    header(HttpHeaders.ContentType, "application/json")
+                    setBody(DeleteFileRequest(message, fileSha, targetBranch))
+                }
+            }
+        }
     }
 
     override suspend fun getIssues(owner: String, repository: String, state: IssueState): List<Issue> =
@@ -217,3 +275,9 @@ class GitHubApiClient(
 
 @Serializable
 private data class CreateReferenceRequest(val ref: String, val sha: String)
+
+@Serializable
+private data class CreateFileRequest(val message: String, val content: String, val branch: String)
+
+@Serializable
+private data class DeleteFileRequest(val message: String, val sha: String, val branch: String)
