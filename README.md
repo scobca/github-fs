@@ -42,6 +42,18 @@ Both layouts support automatic and manual commits. The mount process needs a tok
 
 The virtual `.ghfs.json` contains the owner and any selected repository and branch. A branch with a top-level `.ghfs.json`, `.ghfs-sync` or `.ghfs-conflicts` cannot be mounted directly. Omit `--branch` to access those files through the repository layout.
 
+## Mount a lazy Git worktree
+
+```sh
+ghfs project --repo scobca/github-fs --commit-mode git
+```
+
+This opt-in FUSE mode requires Git and an empty mount directory. It uses the default branch unless you pass `--branch` on first mount. A partial clone stores commits, trees and an index outside the mount. The GitHub Trees API supplies file sizes and modes. File contents are fetched on demand. Saving changes only updates the local workspace. The auto and manual modes are unchanged.
+
+The workspace persists under `$XDG_DATA_HOME/ghfs/workspaces` (default `~/.local/share/ghfs/workspaces`). Remount the same path with the same arguments to resume local edits, branches and staged changes. Choose a different path for an independent checkout. The mount prints the storage path. Removing it destroys local changes and unpushed commits.
+
+Git uses its configured HTTPS credentials for clone, lazy fetch and push. The GitHub API uses `GITHUB_TOKEN` if set. A public repository can be edited locally without a token.
+
 ## Set up a terminal
 
 In bash or zsh, load the setup script into the current shell:

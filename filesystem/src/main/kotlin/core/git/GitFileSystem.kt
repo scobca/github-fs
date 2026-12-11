@@ -17,8 +17,10 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
 import java.time.Instant
 
+fun mountGitWorkspace(workspace: GitWorkspace) = GitFileSystem(workspace).mount()
+
 /** Local writes and Git operations use the same mounted files. No callback publishes to GitHub. */
-class GitFileSystem(private val workspace: GitWorkspace) : FuseStubFS() {
+internal class GitFileSystem(private val workspace: GitWorkspace) : FuseStubFS() {
     private val checkout = LazyCheckout(workspace)
     private val handles = mutableMapOf<Long, RandomAccessFile>()
     private var nextHandle = 1L

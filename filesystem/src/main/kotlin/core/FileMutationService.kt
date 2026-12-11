@@ -19,13 +19,17 @@ import java.nio.file.ReadOnlyFileSystemException
 import java.time.Instant
 import java.io.IOException
 
-enum class CommitMode { AUTO, MANUAL }
+enum class CommitMode { AUTO, MANUAL, GIT }
 
 class FileMutationService(
     private val nodeProvider: NodeProvider,
     val writable: Boolean = false,
     private val mode: CommitMode = CommitMode.AUTO,
 ) {
+    init {
+        require(mode != CommitMode.GIT) { "Git mode requires GitFileSystem" }
+    }
+
     private class FileState(
         var path: String,
         var content: ByteArray,
