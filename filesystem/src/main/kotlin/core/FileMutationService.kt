@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import ru.serce.jnrfuse.ErrorCodes
 import java.nio.file.FileAlreadyExistsException
+import java.nio.file.DirectoryNotEmptyException
 import java.nio.file.NoSuchFileException
 import java.nio.file.NotDirectoryException
 import java.nio.file.ReadOnlyFileSystemException
@@ -36,6 +37,7 @@ class FileMutationService(
     private val mutex = Mutex()
     private val pending = linkedMapOf<String, FileState>()
     private val hidden = mutableMapOf<String, FileState>()
+    private val directories = linkedSetOf<String>()
     private val timestamps = mutableMapOf<String, NodeTimestamps>()
     private val handles = mutableMapOf<Long, Handle>()
     private var nextHandle = 1L
@@ -44,24 +46,56 @@ class FileMutationService(
 
     suspend fun lookupHandle(handle: Long): NodeInfo = mutex.withLock { info(handle(handle).file) }
 
-    suspend fun list(path: String): List<NodeInfo> = mutex.withLock {
-        if (pending.containsKey(path) || hidden.containsKey(path)) throw NotDirectoryException(path)
-        val entries = nodeProvider.list(path).associateByTo(linkedMapOf()) { it.name }
+    suspend fun list(path: String): List<NodeInfo> = mutex.withLock { listLocked(path) }
+
+    private suspend fun listLocked(path: String): List<NodeInfo> {
+        val directory = lookupLocked(path) ?: throw NoSuchFileException(path)
+        if (directory.type != NodeInfo.Type.DIRECTORY) throw NotDirectoryException(path)
+        val remote = try {
+            nodeProvider.list(path)
+        } catch (cause: NoSuchFileException) {
+            if (path !in directories) throw cause
+            emptyList()
+        }
+        val entries = remote.associateByTo(linkedMapOf()) { it.name }
+        directories.filter { parent(it) == path }.forEach { entries[it.substringAfterLast('/')] = directoryInfo(it) }
         pending.values.filter { parent(it.path) == path }.forEach { entries[it.path.substringAfterLast('/')] = info(it) }
-        entries.values.toList()
+        return entries.values.toList()
+    }
+
+    suspend fun mkdir(path: String) = mutex.withLock {
+        requireWritableContent(path)
+        if (isHiddenName(path)) throw UnsupportedOperationException("The .fuse_hidden namespace is reserved")
+        requireDirectory(parent(path))
+        if (lookupLocked(path) != null) throw FileAlreadyExistsException(path)
+        rememberParents(path)
+        directories.add(path)
+        timestamps[path] = NodeTimestamps(Instant.now())
+        directoryChanged(parent(path))
+    }
+
+    suspend fun rmdir(path: String) = mutex.withLock {
+        requireWritableContent(path)
+        requireDirectory(path)
+        if (listLocked(path).isNotEmpty() || hidden.keys.any { parent(it) == path }) {
+            throw DirectoryNotEmptyException(path)
+        }
+        directories.remove(path)
+        timestamps.remove(path)
+        directoryChanged(parent(path))
     }
 
     suspend fun create(path: String, flags: Int): Long = mutex.withLock {
         requireWritableContent(path)
         if (isHiddenName(path)) throw UnsupportedOperationException("The .fuse_hidden namespace is reserved")
+        requireDirectory(parent(path))
         if (lookupLocked(path) != null) throw FileAlreadyExistsException(path)
-        val parent = parent(path)
-        val directory = lookupLocked(parent) ?: throw NoSuchFileException(parent)
-        if (directory.type != NodeInfo.Type.DIRECTORY) throw NotDirectoryException(parent)
+        rememberParents(path)
         val times = NodeTimestamps(Instant.now())
         val file = FileState(path, byteArrayOf(), times, committed = false, local = true)
         pending[path] = file
         timestamps[path] = times
+        directoryChanged(parent(path))
         addHandle(file, flags, saveOnClose = true)
     }
 
@@ -151,6 +185,8 @@ class FileMutationService(
     }
 
     private suspend fun unlinkLocked(path: String) {
+        val info = lookupLocked(path) ?: throw NoSuchFileException(path)
+        if (info.type == NodeInfo.Type.DIRECTORY) throw IsDirectoryException(path)
         val staged = pending[path]
         if (staged != null) {
             if (staged.committed) nodeProvider.deleteFile(path, staged.blobSha)
@@ -160,7 +196,9 @@ class FileMutationService(
             nodeProvider.deleteFile(path)
         }
         handles.values.filter { it.file.path == path && it.file.linked }.forEach { it.file.linked = false }
+        rememberParents(path)
         timestamps.remove(path)
+        directoryChanged(parent(path))
     }
 
     suspend fun setTimes(path: String, accessedAt: Instant?, modifiedAt: Instant?) = mutex.withLock {
@@ -185,7 +223,38 @@ class FileMutationService(
 
     private suspend fun lookupLocked(path: String): NodeInfo? = hidden[path]?.let { info(it).copy(name = path.substringAfterLast('/')) }
         ?: pending[path]?.let(::info)
-        ?: nodeProvider.lookup(path)?.copy(timestamps = timestamps[path])
+        ?: if (path in directories) directoryInfo(path) else nodeProvider.lookup(path)?.copy(timestamps = timestamps[path])
+
+    private fun directoryInfo(path: String) = NodeInfo(path.substringAfterLast('/'), NodeInfo.Type.DIRECTORY, timestamps = timestamps[path])
+
+    private suspend fun requireDirectory(path: String) {
+        val ancestors = mutableListOf<String>()
+        var current = path
+        while (resolveGithubPath(current) is FsPath.Content) {
+            ancestors.add(current)
+            current = parent(current)
+        }
+        ancestors.add(current)
+        for (ancestor in ancestors.asReversed()) {
+            val info = lookupLocked(ancestor) ?: throw NoSuchFileException(ancestor)
+            if (info.type != NodeInfo.Type.DIRECTORY) throw NotDirectoryException(ancestor)
+        }
+    }
+
+    private fun rememberParents(path: String) {
+        var directory = parent(path)
+        while (resolveGithubPath(directory) is FsPath.Content) {
+            directories.add(directory)
+            timestamps.putIfAbsent(directory, NodeTimestamps(Instant.now()))
+            directory = parent(directory)
+        }
+    }
+
+    private fun directoryChanged(path: String) {
+        val previous = timestamps[path] ?: return
+        val now = Instant.now()
+        timestamps[path] = previous.copy(modifiedAt = now, changedAt = now)
+    }
 
     private fun localFile(path: String): FileState? = pending[path] ?: handles.values.firstOrNull {
         it.file.local && it.file.linked && it.file.path == path

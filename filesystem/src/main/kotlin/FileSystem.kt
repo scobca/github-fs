@@ -20,6 +20,7 @@ import ru.serce.jnrfuse.struct.FuseFileInfo
 import ru.serce.jnrfuse.struct.Timespec
 import java.io.IOException
 import java.nio.file.FileAlreadyExistsException
+import java.nio.file.DirectoryNotEmptyException
 import java.nio.file.NoSuchFileException
 import java.nio.file.NotDirectoryException
 import java.nio.file.Path
@@ -161,9 +162,17 @@ internal class FileSystem(
         0
     }
 
+    override fun mkdir(path: String, mode: Long): Int = fuseCall {
+        runBlocking { files.mkdir(path) }
+        0
+    }
+
+    override fun rmdir(path: String): Int = fuseCall {
+        runBlocking { files.rmdir(path) }
+        0
+    }
+
     // FuseStubFS reports success for several unimplemented mutations. Reject them explicitly.
-    override fun mkdir(path: String, mode: Long): Int = unsupportedMutation()
-    override fun rmdir(path: String): Int = unsupportedMutation()
     override fun rename(oldpath: String, newpath: String): Int = fuseCall {
         runBlocking { files.hideForUnlink(oldpath, newpath) }
         0
@@ -198,6 +207,8 @@ internal class FileSystem(
         -ErrorCodes.EROFS()
     } catch (_: FileAlreadyExistsException) {
         -ErrorCodes.EEXIST()
+    } catch (_: DirectoryNotEmptyException) {
+        -ErrorCodes.ENOTEMPTY()
     } catch (_: NoSuchFileException) {
         -ErrorCodes.ENOENT()
     } catch (_: NotDirectoryException) {

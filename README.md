@@ -68,13 +68,20 @@ touch empty.txt
 printf 'Hello!\n' > hello.txt
 cat hello.txt
 rm empty.txt hello.txt
+
+mkdir -p test/nested
+printf 'Nested file\n' > test/nested/hello.txt
+rm test/nested/hello.txt
+rmdir test/nested test
 ```
 
 New files are buffered locally, visible to reads and directory listings immediately, and committed through GitHub on `flush`/`fsync` or final close. Repeated flushes without changes create no extra commits. Writes may continue through an already open new-file handle after `fsync`; subsequent saves use the returned blob SHA to detect conflicts. Deleting a saved file creates a commit; deleting a never-saved pending file cancels its creation.
 
+`mkdir` creates local directories without commits or placeholder files. Saving a file inside them commits its complete path, which makes the parent directories appear on GitHub. Empty directories remain visible in the current mount, including after their last file is deleted, and disappear on remount. `rmdir` removes empty directories locally; non-empty directories must be emptied first (or removed using `rm -r`, which commits the file deletions).
+
 If saving fails, the operation reports an error and logs it in the mounting terminal. Pending data remains readable in the current mount and can be copied elsewhere or explicitly retried by opening the file for writing and synchronizing/closing it. Pending data is held in memory (up to 100 MiB per file) and is lost on unmount or process exit.
 
-Without a token, the mount remains read-only. The mount root, repository directories, `branches`, branch roots, and `.ghfs.json` cannot be replaced or deleted through file operations. Existing files can be read and deleted; reopening a saved file for editing, creating directories, renaming, links, and permission changes are not supported yet. Remount after upgrading to enable the new FUSE callbacks.
+Without a token, the mount remains read-only. The mount root, repository directories, `branches`, branch roots, and `.ghfs.json` cannot be replaced or deleted through file operations. Existing files can be read and deleted; reopening a saved file for editing, renaming, links, and permission changes are not supported yet. Remount after upgrading to enable the new FUSE callbacks.
 
 ## File mutation API
 
