@@ -59,6 +59,12 @@ object RepositoryContextResolver {
         throw IllegalArgumentException("Invalid GitHubFS metadata '$path': ${cause.message}", cause)
     }
 
+    fun branchAtRoot(sync: Sync): Boolean = try {
+        syncCommand(sync.repository) == sync
+    } catch (_: IllegalArgumentException) {
+        false
+    }
+
     private fun missingContext(directory: Path) = IllegalArgumentException(
         "Cannot determine repository from '$directory'. " +
             "Run this command inside a mounted GitHubFS repository or specify <repository> explicitly."

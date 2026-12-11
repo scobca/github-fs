@@ -7,6 +7,7 @@ import helpers.resolveGithubPath
 import jnr.constants.platform.OpenFlags
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.scobca.githubclient.exception.ChangedFilesException
 import org.scobca.githubclient.FileChange
 import org.scobca.githubclient.blobSha
 import ru.serce.jnrfuse.ErrorCodes
@@ -41,6 +42,7 @@ class FileMutationService(
     private data class Handle(val file: FileState, val flags: Int, val saveOnClose: Boolean)
 
     private val mutex = Mutex()
+    private val conflicts = ConflictStore()
     private val pending = linkedMapOf<String, FileState>()
     // Retain the original SHA even if a deleted path is recreated before sync.
     private val deleted = mutableMapOf<String, String>()
@@ -59,6 +61,7 @@ class FileMutationService(
     private suspend fun listLocked(path: String): List<NodeInfo> {
         val directory = lookupLocked(path) ?: throw NoSuchFileException(path)
         if (directory.type != NodeInfo.Type.DIRECTORY) throw NotDirectoryException(path)
+        conflicts.list(path)?.let { return it }
         val remote = try {
             nodeProvider.list(path)
         } catch (cause: NoSuchFileException) {
@@ -66,6 +69,7 @@ class FileMutationService(
             emptyList()
         }
         val entries = remote.associateByTo(linkedMapOf()) { it.name }
+        conflicts.directory(path)?.let { entries[it.name] = it }
         deleted.keys.filter { parent(it) == path }.forEach { entries.remove(it.substringAfterLast('/')) }
         directories.filter { parent(it) == path }.forEach { entries[it.substringAfterLast('/')] = directoryInfo(it) }
         pending.values.filter { parent(it.path) == path }.forEach { entries[it.path.substringAfterLast('/')] = info(it) }
@@ -86,6 +90,7 @@ class FileMutationService(
     suspend fun rmdir(path: String) = mutex.withLock {
         requireWritableContent(path)
         requireDirectory(path)
+        if (conflicts.unresolved(path)) unresolved()
         if (listLocked(path).isNotEmpty() || hidden.keys.any { parent(it) == path }) {
             throw DirectoryNotEmptyException(path)
         }
@@ -116,6 +121,10 @@ class FileMutationService(
             if (!writing) throw FsOperationException(ErrorCodes.EACCES(), "Write-only control file")
             return@withLock addHandle(FileState(path, byteArrayOf(), null, committed = true), flags, false)
         }
+        conflicts.read(path)?.let { bytes ->
+            if (writing) throw ReadOnlyFileSystemException()
+            return@withLock addHandle(FileState(path, bytes, null, committed = true), flags, false)
+        }
         val staged = hidden[path] ?: localFile(path)
         if (writing) requireWritableContent(path)
         val file = staged ?: if (writable && resolveGithubPath(path) is FsPath.Content) {
@@ -144,10 +153,16 @@ class FileMutationService(
         val path = handle(handle).file.path
         if (isSyncFile(path)) {
             val request = content.decodeToString()
-            require(offset == 0L && request.endsWith('\n') && request.count { it == '\n' } == 1)
-            val root = "${parent(path)}/branches/${request.dropLast(1)}"
+            require(offset == 0L && request.endsWith('\n'))
+            val parts = request.dropLast(1).split('\n', limit = 3)
+            val root = "${parent(path)}/branches/${parts.first()}"
+            require(resolveGithubPath(root) is FsPath.BranchRoot)
             try {
-                syncLocked(root)
+                when (parts.size) {
+                    1 -> syncLocked(root)
+                    3 -> resolveLocked("$root/${parts[2]}", parts[1])
+                    else -> throw IllegalArgumentException("Invalid sync request")
+                }
             } catch (cause: Exception) {
                 System.err.println("Could not sync '$root': ${cause.message}")
                 throw cause
@@ -224,6 +239,7 @@ class FileMutationService(
         val sourceInfo = lookupLocked(oldpath) ?: throw NoSuchFileException(oldpath)
         if (sourceInfo.type != NodeInfo.Type.FILE) throw UnsupportedOperationException("Only regular files can be renamed")
         if (oldpath == newpath) return@withLock
+        requireResolved(oldpath)
         requireDirectory(parent(newpath))
         val destinationInfo = lookupLocked(newpath)
         if (destinationInfo?.type == NodeInfo.Type.DIRECTORY) throw IsDirectoryException(newpath)
@@ -288,6 +304,7 @@ class FileMutationService(
     }
 
     private suspend fun unlinkLocked(path: String) {
+        requireResolved(path)
         val info = lookupLocked(path) ?: throw NoSuchFileException(path)
         if (info.type == NodeInfo.Type.DIRECTORY) throw IsDirectoryException(path)
         val staged = localFile(path)
@@ -337,7 +354,7 @@ class FileMutationService(
         path in pending -> info(pending.getValue(path))
         path in directories -> directoryInfo(path)
         path in deleted -> null
-        else -> nodeProvider.lookup(path)?.copy(timestamps = timestamps[path])
+        else -> conflicts.lookup(path) ?: nodeProvider.lookup(path)?.copy(timestamps = timestamps[path])
     }
 
     private fun directoryInfo(path: String) = NodeInfo(path.substringAfterLast('/'), NodeInfo.Type.DIRECTORY, timestamps = timestamps[path])
@@ -417,6 +434,71 @@ class FileMutationService(
     private suspend fun syncLocked(root: String) {
         if (!writable || mode != CommitMode.MANUAL) throw ReadOnlyFileSystemException()
         val branch = resolveGithubPath(root) as? FsPath.BranchRoot ?: throw IllegalArgumentException("Expected branch root")
+        if (conflicts.unresolved(root)) unresolved()
+        try {
+            commitLocked(branch, root)
+        } catch (stale: ChangedFilesException) {
+            for ((relative, sha) in stale.revisions) {
+                val path = "$root/$relative"
+                val file = pending[path]
+                val baseSha = file?.blobSha ?: deleted[path]
+                val base = baseSha?.let { nodeProvider.blob(branch.repo, it) }
+                val remote = sha?.let { nodeProvider.blob(branch.repo, it) }
+                val local = file?.content
+                val result = ThreeWayMerge.merge(base, local, remote)
+                if (result.conflict) conflicts.add(path, base, local, remote, result.markers)
+                rebasePath(path, result.content, sha)
+            }
+            if (conflicts.unresolved(root)) unresolved()
+            // Retry once against a fresh head. A second race must not overwrite remote work.
+            commitLocked(branch, root)
+        }
+    }
+
+    private fun unresolved(): Nothing =
+        throw FsOperationException(ErrorCodes.EBUSY(), "Unresolved conflicts. Run ghfs conflicts")
+
+    private fun requireResolved(path: String) {
+        if (conflicts[path] != null) unresolved()
+    }
+
+    private suspend fun resolveLocked(path: String, choice: String) {
+        requireWritableContent(path)
+        val conflict = conflicts[path] ?: throw NoSuchFileException(path)
+        val bytes = when (choice) {
+            "ours" -> conflict.local
+            "theirs" -> conflict.remote
+            "merged" -> {
+                val edited = pending[path]?.content ?: throw NoSuchFileException(path)
+                require(!conflict.markers || !ThreeWayMerge.hasMarkers(edited)) { "Remove conflict markers first" }
+                edited
+            }
+            else -> throw IllegalArgumentException("Unknown resolution")
+        }
+        rebasePath(path, bytes, conflict.remote?.let(::blobSha))
+        if (choice == "theirs") pending[path]?.modeFrom = null
+        conflicts.remove(path)
+    }
+
+    private suspend fun rebasePath(path: String, content: ByteArray?, remoteSha: String?) {
+        nodeProvider.invalidate(path)
+        deleted.remove(path)
+        if (content == null) {
+            pending.remove(path)?.linked = false
+            if (remoteSha != null) deleted[path] = remoteSha
+            timestamps.remove(path)
+            return
+        }
+        val file = pending[path] ?: FileState(path, content, null, committed = false, local = true)
+        // Writers mutate their buffer in place. Keep conflict snapshots independent.
+        file.content = content.copyOf()
+        file.blobSha = remoteSha
+        file.committed = remoteSha != null
+        changed(file)
+        rememberParents(path)
+    }
+
+    private suspend fun commitLocked(branch: FsPath.BranchRoot, root: String) {
         val prefix = "$root/"
         val files = pending.values.filter { it.path.startsWith(prefix) }
         val changes = mutableMapOf<String, FileChange>()
@@ -472,6 +554,7 @@ class FileMutationService(
     private fun tooLarge(): Nothing = throw FsOperationException(ErrorCodes.EFBIG(), "File exceeds the 100 MiB staging limit")
 
     companion object {
+        const val CONFLICT_DIR = ConflictStore.NAME
         const val SYNC_FILE = ".ghfs-sync"
         const val MAX_FILE_SIZE = 100L * 1024 * 1024
         private val HIDDEN_NAME = Regex("\\.fuse_hidden[0-9a-f]{16}")

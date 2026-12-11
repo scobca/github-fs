@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.scobca.githubclient.FileChange
 import org.scobca.githubclient.exception.ForbiddenException
+import org.scobca.githubclient.exception.ChangedFilesException
 import org.scobca.githubclient.exception.HttpFailureException
 import org.scobca.githubclient.exception.NotFoundException
 import kotlin.test.Test
@@ -177,6 +178,35 @@ class RenameFileApiTest {
         assertEquals(1, graph.engine.requestHistory.count { it.url.encodedPath.endsWith("/git/commits") })
         assertEquals(JsonPrimitive(false), graph.refBody?.get("force"))
         assertTrue(graph.published)
+    }
+
+    @Test
+    fun `sync reports every stale path in one tree before creating objects`() = runBlocking<Unit> {
+        val graph = Graph()
+        GitHubApiClient(engine = graph.engine).use { client ->
+            val failure = assertFailsWith<ChangedFilesException> {
+                client.commitFiles("owner", "repo", "feat/example", mapOf(
+                    "old.txt" to FileChange("old-sha", null),
+                    "deleted.txt" to FileChange("previous", byteArrayOf(1)),
+                    "added.txt" to FileChange(null, byteArrayOf(2)),
+                ))
+            }
+            assertEquals(mapOf("old.txt" to "source-sha", "deleted.txt" to null), failure.revisions)
+        }
+        assertTrue(graph.engine.requestHistory.all { it.method == HttpMethod.Get })
+    }
+
+    @Test
+    fun `merge fetches raw blob bytes by immutable object id`() = runBlocking<Unit> {
+        val engine = MockEngine { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            assertEquals("/repos/owner/repo/git/blobs/sha", request.url.encodedPath)
+            assertEquals("application/vnd.github.raw+json", request.headers[HttpHeaders.Accept])
+            respond(byteArrayOf(0, -1, 2))
+        }
+        GitHubApiClient(engine = engine).use { client ->
+            kotlin.test.assertContentEquals(byteArrayOf(0, -1, 2), client.getBlob("owner", "repo", "sha"))
+        }
     }
 
     private class Graph(root: List<JsonObject> = listOf(entry("old.txt"))) {

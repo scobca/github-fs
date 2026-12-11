@@ -70,9 +70,27 @@ printf 'Two\n' > second.txt
 ghfs sync
 ```
 
-`ghfs sync` commits all pending creations, edits, renames and deletions in **the current branch** together. Other branches are untouched. Repeating it with no changes creates no commit. The command writes the encoded branch name to a virtual control file at `<repository>/.ghfs-sync`. The running mount uses its own token. On conflict, check the mounting terminal and copy your edits elsewhere before remounting.
+`ghfs sync` commits all pending creations, edits, renames and deletions in **the current branch** together. Other branches are untouched. Repeating it with no changes creates no commit. The command writes the encoded branch name to a virtual control file at `<repository>/.ghfs-sync`. The running mount uses its own token.
 
 **Unsynced changes live only in memory.** In manual mode even fsync and close leave changes local. Run `ghfs sync` before unmounting or quitting.
+
+## Resolve conflicts during manual sync
+
+If another writer changed a pending file, `ghfs sync` compares the original Git blob, your local bytes and the latest GitHub blob. Independent edits merge automatically. GitHubFS checks the resulting files against a fresh branch head and retries once. If a conflict remains, the entire batch stays local and sync exits with an error. Other branches can still sync.
+
+For overlapping text edits, open the file in the mount and edit the sections marked `<<<<<<< LOCAL`, `||||||| BASE`, `=======` and `>>>>>>> REMOTE`. Save the desired result without the markers, then mark the file resolved:
+
+```sh
+ghfs conflicts
+ghfs resolve --merged src/example.txt
+ghfs sync
+```
+
+Alternatively, choose one complete version with `ghfs resolve --ours src/example.txt` or `ghfs resolve --theirs src/example.txt`. These commands replace any edits made since the conflict with the original local or remote version. Choosing a deleted side removes the file. Each resolution stays local until the next sync. Resolve all conflicts in the branch before retrying.
+
+`ghfs conflicts` lists branch-relative paths and snapshot IDs. Inspect read-only copies in `<repository>/.ghfs-conflicts/<encoded-branch>/`, for example `1.base`, `1.local` and `1.remote`. Missing versions have no snapshot. They disappear on resolution or unmount. Pass paths to `resolve` relative to the current working directory.
+
+Text merging uses `git merge-file --diff3` on temporary copies removed after each merge. Install Git on the mounting host to enable it. Binary data, invalid UTF-8, files over 8 MiB, differing simultaneous creations, and edit/delete conflicts require explicit resolution. If Git is unavailable, choose a side or edit the file manually. A rename is handled as changes at two paths. File/directory collisions and non-regular files still return errors. Writable manual mounts use FUSE `direct_io` so reads see merged data even when the file size stays the same. This can limit memory-mapped access. Automatic mode keeps its existing save behavior.
 
 ## Work with mounted files
 

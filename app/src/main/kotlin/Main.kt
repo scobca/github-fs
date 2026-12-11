@@ -36,10 +36,10 @@ private fun run(command: Command) {
 
     if (command is Sync) {
         try {
-            command.execute()
-            println("Synced ${command.repository.fileName}/${command.encodedBranch}")
+            println(command.execute())
         } catch (cause: java.io.IOException) {
-            System.err.println("Sync failed: ${cause.message}. Check the mounting terminal for details.")
+            System.err.println("GitHubFS operation failed: ${cause.message}. Check the mounting terminal for details.")
+            runCatching { command.status() }.onSuccess { System.err.println(it) }
             exitProcess(1)
         }
         return

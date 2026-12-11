@@ -54,6 +54,7 @@ import org.scobca.githubclient.contracts.RepositoryEntry
 import org.scobca.githubclient.contracts.enums.IssueState
 import org.scobca.githubclient.contracts.enums.EntryType
 import org.scobca.githubclient.exception.ForbiddenException
+import org.scobca.githubclient.exception.ChangedFilesException
 import org.scobca.githubclient.exception.HttpFailureException
 import org.scobca.githubclient.exception.NetworkException
 import org.scobca.githubclient.exception.NotFoundException
@@ -131,6 +132,12 @@ class GitHubApiClient(
         get(contentsPath(owner, repository, path), mapOf("ref" to ref))
             .body<List<EntryDto>>()
             .map { it.toModel() }
+
+    override suspend fun getBlob(owner: String, repository: String, sha: String): ByteArray =
+        get(
+            listOf("repos", segment(owner), segment(repository), "git", "blobs", segment(sha)),
+            accept = "application/vnd.github.raw+json",
+        ).body()
 
     override suspend fun getFile(
         owner: String,
@@ -276,14 +283,16 @@ class GitHubApiClient(
         val head = get(git + listOf("ref", "heads") + branchPath).body<GitReferenceDto>().target.sha
         val root = get(git + listOf("commits", segment(head))).body<GitCommitDto>().tree.sha
         val trees = mutableMapOf<String, GitTreeDto>()
+        val stale = mutableMapOf<String, String?>()
         val originals = changes.mapValues { (path, change) ->
             val entry = treeEntry(git, root, path, trees)
-            if (entry?.sha != change.expectedSha ||
-                entry != null && (entry.type != "blob" || entry.mode !in setOf("100644", "100755"))) {
-                throw HttpFailureException(409, "File changed: $path")
+            if (entry != null && (entry.type != "blob" || entry.mode !in setOf("100644", "100755"))) {
+                throw HttpFailureException(409, "Not a regular file: $path")
             }
+            if (entry?.sha != change.expectedSha) stale[path] = entry?.sha
             entry
         }
+        if (stale.isNotEmpty()) throw ChangedFilesException(stale)
         val saved = mutableMapOf<String, String>()
         val edits = changes.mapNotNull { (path, change) ->
             val original = originals[path]

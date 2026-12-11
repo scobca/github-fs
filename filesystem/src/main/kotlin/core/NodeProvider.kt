@@ -13,6 +13,7 @@ import helpers.resolveGithubPath
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.scobca.githubclient.FileChange
+import org.scobca.githubclient.blobSha
 import org.scobca.githubclient.GitHubClient
 import org.scobca.githubclient.contracts.Branch
 import org.scobca.githubclient.contracts.Repository
@@ -173,6 +174,14 @@ class NodeProvider(
             }
         }
     }
+
+    suspend fun blob(repo: String, sha: String): ByteArray {
+        val content = client.getBlob(config.owner, repo, sha)
+        if (blobSha(content) != sha) throw IOException("GitHub returned unexpected blob contents for $sha")
+        return content
+    }
+
+    suspend fun invalidate(path: String) = invalidateAfterMutation(resolveGithubPath(path) as FsPath.Content)
 
     suspend fun commitFiles(branch: FsPath.BranchRoot, changes: Map<String, FileChange>): Map<String, String> {
         val saved = client.commitFiles(config.owner, branch.repo, branch.branch, changes)
