@@ -10,15 +10,15 @@ import java.nio.file.Files
 object MountCommandHandler : CommandHandler<Mount> {
 
     override fun execute(command: Mount, client: GitHubApiClient) {
-        val (mountPoint, config) = command.options
+        val (mountPoint, config, mode) = command.options
         Files.createDirectories(mountPoint)
 
         println("GitHub API: " + if (GlobalStorage.getToken() == null) "anonymous" else "authenticated")
         println("Mounting GitHubFS for " + config.owner + " at " + mountPoint)
 
         val writable = GlobalStorage.getToken() != null
-        println("File operations: " + if (writable) "create/delete enabled" else "read-only (set GITHUB_TOKEN to enable create/delete)")
-        mountFileSystem(mountPoint, NodeProvider(config = config, client = client), writable = writable)
+        println("File operations: " + if (writable) "writable (commit mode: $mode)" else "read-only (set GITHUB_TOKEN to enable writes)")
+        mountFileSystem(mountPoint, NodeProvider(config = config, client = client), writable = writable, mode = mode)
 
         println("GitHubFS unmounted")
     }

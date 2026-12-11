@@ -6,6 +6,9 @@ import org.scobca.githubclient.contracts.Repository
 import org.scobca.githubclient.contracts.RepositoryEntry
 import org.scobca.githubclient.contracts.enums.IssueState
 
+/** A null expected SHA means creation. A null content means deletion. */
+data class FileChange(val expectedSha: String?, val content: ByteArray?, val modeFrom: String? = null)
+
 interface GitHubClient : AutoCloseable {
     suspend fun getRepositories(owner: String): List<Repository>
     suspend fun getRepository(owner: String, name: String): Repository
@@ -14,6 +17,9 @@ interface GitHubClient : AutoCloseable {
     suspend fun deleteBranch(owner: String, repository: String, branch: String)
     suspend fun getDirectory(owner: String, repository: String, ref: String, path: String = ""): List<RepositoryEntry>
     suspend fun getFile(owner: String, repository: String, ref: String, path: String): ByteArray
+
+    /** Publish one branch commit and return the new blob SHA for each surviving path. */
+    suspend fun commitFiles(owner: String, repository: String, branch: String, changes: Map<String, FileChange>): Map<String, String>
 
     /** Creates a new file from raw bytes and returns its metadata, including the blob SHA. */
     suspend fun createFile(

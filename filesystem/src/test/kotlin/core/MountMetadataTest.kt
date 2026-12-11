@@ -102,6 +102,9 @@ class MountMetadataTest {
         ): Unit = error("Unexpected API call")
         override suspend fun getIssues(owner: String, repository: String, state: IssueState): List<Issue> = error("Unexpected API call")
         override suspend fun renameFile(owner: String, repository: String, branch: String, path: String, newPath: String, fileSha: String, message: String, destinationSha: String?): RepositoryEntry = error("Unexpected API call")
+        override suspend fun commitFiles(
+            owner: String, repository: String, branch: String, changes: Map<String, org.scobca.githubclient.FileChange>,
+        ): Map<String, String> = error("Unexpected API call")
         override fun close() = Unit
     }
 }
