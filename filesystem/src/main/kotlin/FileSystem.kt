@@ -3,6 +3,7 @@ import core.FileMutationService
 import core.FsOperationException
 import core.IsDirectoryException
 import core.NodeProvider
+import core.MountLayout
 import core.entities.NodeInfo
 import jnr.constants.platform.OpenFlags
 import jnr.ffi.Pointer
@@ -35,6 +36,7 @@ fun mountFileSystem(
     writable: Boolean = false,
     mode: CommitMode = CommitMode.AUTO,
 ) {
+    runBlocking { MountLayout(nodeProvider.config).validate(nodeProvider) }
     val options = if (writable) "rw,attr_timeout=0,entry_timeout=0,negative_timeout=0" else "ro"
     // Sync can replace file bytes without a kernel write, including same-size edits.
     val mountOptions = if (writable && mode == CommitMode.MANUAL) "$options,direct_io" else options
@@ -46,12 +48,13 @@ internal class FileSystem(
     writable: Boolean = false,
     mode: CommitMode = CommitMode.AUTO,
 ) : FuseStubFS() {
+    private val layout = MountLayout(nodeProvider.config)
     private val files = FileMutationService(nodeProvider, writable, mode)
     private val mountedAt = Instant.now()
     private val rateLimitReported = AtomicBoolean(false)
 
     override fun getattr(path: String, stat: FileStat): Int = fuseCall {
-        val info = runBlocking { files.lookup(path) } ?: return@fuseCall -ErrorCodes.ENOENT()
+        val info = runBlocking { files.lookup(layout.internalPath(path)) } ?: return@fuseCall -ErrorCodes.ENOENT()
         fillStat(path, info, stat)
     }
 
@@ -64,7 +67,7 @@ internal class FileSystem(
         setTime(stat.st_mtim, info.timestamps?.modifiedAt ?: mountedAt)
         setTime(stat.st_ctim, info.timestamps?.changedAt ?: mountedAt)
         setTime(stat.st_birthtime, info.timestamps?.createdAt ?: mountedAt)
-        val writing = path != null && runBlocking { files.canWrite(path, info.type) }
+        val writing = path != null && runBlocking { files.canWrite(layout.internalPath(path), info.type) }
         val permissions = FileStat.ALL_READ or if (writing) FileStat.ALL_WRITE else 0
         when (info.type) {
             NodeInfo.Type.FILE -> {
@@ -82,7 +85,7 @@ internal class FileSystem(
 
     override fun readdir(path: String?, buf: Pointer, filler: FuseFillDir, offset: Long, fi: FuseFileInfo?): Int = fuseCall {
         if (path == null) return@fuseCall -ErrorCodes.ENOENT()
-        val entries = runBlocking { files.list(path) }
+        val entries = runBlocking { layout.list(files, path) }
         for (name in listOf(".", "..") + entries.map { it.name }) {
             if (filler.apply(buf, name, null, 0) != 0) break
         }
@@ -90,20 +93,20 @@ internal class FileSystem(
     }
 
     override fun open(path: String, fi: FuseFileInfo): Int = fuseCall {
-        fi.fh.set(runBlocking { files.open(path, fi.flags.get()) })
+        fi.fh.set(runBlocking { files.open(layout.internalPath(path), fi.flags.get()) })
         0
     }
 
     override fun create(path: String, mode: Long, fi: FuseFileInfo): Int = fuseCall {
         if (!regularFile(mode)) return@fuseCall unsupportedMutation()
-        fi.fh.set(runBlocking { files.create(path, fi.flags.get()) })
+        fi.fh.set(runBlocking { files.create(layout.internalPath(path), fi.flags.get()) })
         0
     }
 
     override fun mknod(path: String, mode: Long, rdev: Long): Int = fuseCall {
         if (!regularFile(mode)) return@fuseCall unsupportedMutation()
         runBlocking {
-            val handle = files.create(path, OpenFlags.O_WRONLY.intValue())
+            val handle = files.create(layout.internalPath(path), OpenFlags.O_WRONLY.intValue())
             try {
                 files.flush(handle)
             } finally {
@@ -128,7 +131,7 @@ internal class FileSystem(
     }
 
     override fun truncate(path: String, size: Long): Int = fuseCall {
-        runBlocking { files.truncate(path, size) }
+        runBlocking { files.truncate(layout.internalPath(path), size) }
         0
     }
 
@@ -150,36 +153,36 @@ internal class FileSystem(
     }
 
     override fun unlink(path: String): Int = fuseCall {
-        runBlocking { files.unlink(path) }
+        runBlocking { files.unlink(layout.internalPath(path)) }
         0
     }
 
     override fun utimens(path: String, timespec: Array<Timespec>): Int = fuseCall {
         require(timespec.size == 2)
-        runBlocking { files.setTimes(path, requestedTime(timespec[0]), requestedTime(timespec[1])) }
+        runBlocking { files.setTimes(layout.internalPath(path), requestedTime(timespec[0]), requestedTime(timespec[1])) }
         0
     }
 
     override fun access(path: String, mask: Int): Int = fuseCall {
-        val info = runBlocking { files.lookup(path) } ?: return@fuseCall -ErrorCodes.ENOENT()
-        if (mask and 2 != 0 && !runBlocking { files.canWrite(path, info.type) }) return@fuseCall -ErrorCodes.EACCES()
+        val info = runBlocking { files.lookup(layout.internalPath(path)) } ?: return@fuseCall -ErrorCodes.ENOENT()
+        if (mask and 2 != 0 && !runBlocking { files.canWrite(layout.internalPath(path), info.type) }) return@fuseCall -ErrorCodes.EACCES()
         if (mask and 1 != 0 && info.type != NodeInfo.Type.DIRECTORY) return@fuseCall -ErrorCodes.EACCES()
         0
     }
 
     override fun mkdir(path: String, mode: Long): Int = fuseCall {
-        runBlocking { files.mkdir(path) }
+        runBlocking { files.mkdir(layout.internalPath(path)) }
         0
     }
 
     override fun rmdir(path: String): Int = fuseCall {
-        runBlocking { files.rmdir(path) }
+        runBlocking { files.rmdir(layout.internalPath(path)) }
         0
     }
 
     // FuseStubFS reports success for several unimplemented mutations. Reject them explicitly.
     override fun rename(oldpath: String, newpath: String): Int = fuseCall {
-        runBlocking { files.rename(oldpath, newpath) }
+        runBlocking { files.rename(layout.internalPath(oldpath), layout.internalPath(newpath)) }
         0
     }
     override fun link(oldpath: String, newpath: String): Int = unsupportedMutation()

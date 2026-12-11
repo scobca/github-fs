@@ -14,6 +14,34 @@ The mount root exposes a read-only virtual `.ghfs.json` file containing the moun
 
 Existing files and directories use the mount time for their access, modification, and status-change timestamps (and creation time where supported). Files created during the mount have local timestamps that reflect writes and `touch`; these timestamps reset on remount and do not represent Git commit dates.
 
+## Mount a single repository or branch
+
+Use `--repo <owner>/<repository>` to mount a repository without listing the owner's other repositories:
+
+```sh
+ghfs mnt --repo scobca/github-fs
+# In another terminal
+ls mnt/branches
+cat mnt/branches/main/README.md
+```
+
+Add `--branch` to put the selected branch's files directly at the mount point:
+
+```sh
+ghfs project --repo scobca/github-fs --branch main --commit-mode manual
+# In another terminal
+cd project
+cat README.md
+# After editing, on a writable mount
+ghfs sync
+```
+
+Pass a raw branch name such as `feat/example` to `--branch`. On a repository mount the corresponding directory is `branches/feat%2Fexample`. Use either `--owner` or `--repo`. Omitting both keeps the default owner mount.
+
+Both layouts support automatic and manual commits. The mount process needs a token with write access to save changes. Without one, the mount is read-only. Short branch commands work from the repository or branch mount root and its subdirectories. Run `ghfs sync` anywhere inside the selected branch.
+
+The virtual `.ghfs.json` contains the owner and any selected repository and branch. A branch with a top-level `.ghfs.json`, `.ghfs-sync` or `.ghfs-conflicts` cannot be mounted directly. Omit `--branch` to access those files through the repository layout.
+
 ## Set up a terminal
 
 In bash or zsh, load the setup script into the current shell:
@@ -43,7 +71,7 @@ ghfs create branch feat/example
 ghfs delete branch feat/example
 ```
 
-The owner comes from the mount's `.ghfs.json`; `--owner` overrides it. Explicit `<repository> <branch>` commands still work from any directory without a mount and use `--owner` or the default owner (`scobca`). At the mount root or outside a mounted repository, the short form reports an error and asks for an explicit repository. Remount GitHubFS after upgrading to expose the metadata file.
+The owner comes from the mount's `.ghfs.json`; `--owner` overrides it. Explicit `<repository> <branch>` commands still work from any directory without a mount and use `--owner` or the default owner (`scobca`). At the owner mount root or outside a mounted repository, the short form reports an error and asks for an explicit repository. Remount GitHubFS after upgrading to expose the metadata file.
 
 Use the installed `ghfs` launcher for commands that depend on the current directory. The Gradle `:app:run` task always uses the project root as its working directory.
 

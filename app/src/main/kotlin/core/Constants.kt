@@ -3,6 +3,7 @@ package org.scobca.app.core
 object Constants {
     const val DEFAULT_OWNER = "scobca"
     const val USAGE = """Usage:
+      ghfs [<mount-directory>] --repo <owner>/<repository> [--branch <name>] [--commit-mode auto|manual]
       ghfs [<mount-directory>] [--owner <github-user>] [--commit-mode auto|manual]
       ghfs sync    (inside a branch mounted in manual mode)
       ghfs conflicts
