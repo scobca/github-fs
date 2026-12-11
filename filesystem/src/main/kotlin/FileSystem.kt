@@ -36,7 +36,9 @@ fun mountFileSystem(
     mode: CommitMode = CommitMode.AUTO,
 ) {
     val options = if (writable) "rw,attr_timeout=0,entry_timeout=0,negative_timeout=0" else "ro"
-    FileSystem(nodeProvider, writable, mode).mount(mountPoint, true, false, arrayOf("-o", options))
+    // Sync can replace file bytes without a kernel write, including same-size edits.
+    val mountOptions = if (writable && mode == CommitMode.MANUAL) "$options,direct_io" else options
+    FileSystem(nodeProvider, writable, mode).mount(mountPoint, true, false, arrayOf("-o", mountOptions))
 }
 
 internal class FileSystem(

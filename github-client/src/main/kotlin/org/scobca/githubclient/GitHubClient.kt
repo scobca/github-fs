@@ -16,6 +16,7 @@ interface GitHubClient : AutoCloseable {
     suspend fun createBranch(owner: String, repository: String, branch: String, commitSha: String)
     suspend fun deleteBranch(owner: String, repository: String, branch: String)
     suspend fun getDirectory(owner: String, repository: String, ref: String, path: String = ""): List<RepositoryEntry>
+    suspend fun getBlob(owner: String, repository: String, sha: String): ByteArray
     suspend fun getFile(owner: String, repository: String, ref: String, path: String): ByteArray
 
     /** Publish one branch commit and return the new blob SHA for each surviving path. */

@@ -122,6 +122,26 @@ class CommandParserTest {
         assertFailsWith<IllegalArgumentException> { CommandParser.parseCommand(arrayOf("sync", "other"), directory) }
     }
 
+    @Test
+    fun `conflict commands resolve deleted files and keep paths within the branch`() {
+        val dir = mountedDirectory()
+        val repo = dir.toRealPath().parent.parent.parent
+        assertEquals(Sync(repo, "current", "conflicts"), CommandParser.parseCommand(arrayOf("conflicts"), dir))
+        assertEquals(
+            Sync(repo, "current", "theirs", "deleted file"),
+            CommandParser.parseCommand(arrayOf("resolve", "--theirs", "../deleted file"), dir),
+        )
+        for (args in listOf(
+            arrayOf("resolve", "--ours", "../../other/secret"),
+            arrayOf("resolve", "--merged", ".."),
+            arrayOf("resolve", "--force", "file"),
+            arrayOf("resolve", "--ours"),
+            arrayOf("conflicts", "other"),
+        )) {
+            assertFailsWith<IllegalArgumentException> { CommandParser.parseCommand(args, dir) }
+        }
+    }
+
     private fun mountedDirectory(): Path {
         val mount = Files.createDirectory(temporaryDirectory.resolve("mount"))
         Files.writeString(mount.resolve(MountMetadata.FILE_NAME), MountMetadata("mounted-owner").toJson())

@@ -9,12 +9,14 @@ import org.scobca.githubclient.contracts.Repository
 import org.scobca.githubclient.contracts.RepositoryEntry
 import org.scobca.githubclient.contracts.enums.EntryType
 import org.scobca.githubclient.contracts.enums.IssueState
+import org.scobca.githubclient.exception.ChangedFilesException
 import org.scobca.githubclient.exception.HttpFailureException
 import org.scobca.githubclient.exception.NotFoundException
 
 internal class InMemoryGitHubClient : GitHubClient {
     data class Revision(val content: ByteArray, val sha: String)
     data class Mutation(val branch: String, val path: String, val content: ByteArray, val sha: String?)
+    private val blobs = mutableMapOf<String, ByteArray>()
     val files = linkedMapOf<Pair<String, String>, Revision>()
     val creations = mutableListOf<Mutation>()
     val updates = mutableListOf<Mutation>()
@@ -33,7 +35,12 @@ internal class InMemoryGitHubClient : GitHubClient {
     }
 
     fun put(branch: String, path: String, content: ByteArray): Revision =
-        Revision(content.copyOf(), blobSha(content)).also { files[branch to path] = it }
+        Revision(content.copyOf(), blobSha(content)).also {
+            files[branch to path] = it
+            blobs[it.sha] = it.content
+        }
+
+    override suspend fun getBlob(owner: String, repository: String, sha: String) = blobs.getValue(sha).copyOf()
 
     override suspend fun getRepositories(owner: String) = listOf(Repository("repo", "$owner/repo", null, "main"))
     override suspend fun getRepository(owner: String, name: String) = Repository(name, "$owner/$name", null, "main")
@@ -89,9 +96,9 @@ internal class InMemoryGitHubClient : GitHubClient {
     override suspend fun commitFiles(
         owner: String, repository: String, branch: String, changes: Map<String, FileChange>,
     ): Map<String, String> {
-        for ((path, change) in changes) {
-            if (files[branch to path]?.sha != change.expectedSha) throw HttpFailureException(409, "SHA mismatch")
-        }
+        val stale = changes.mapValues { files[branch to it.key]?.sha }
+            .filter { (path, sha) -> sha != changes.getValue(path).expectedSha }
+        if (stale.isNotEmpty()) throw ChangedFilesException(stale)
         batches.add(changes.keys)
         val saved = mutableMapOf<String, String>()
         for ((path, change) in changes) {

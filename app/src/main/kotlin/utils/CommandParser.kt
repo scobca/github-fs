@@ -15,9 +15,19 @@ import java.nio.file.Path
 object CommandParser {
     fun parseCommand(args: Array<String>, currentDirectory: Path = Path.of("")): Command = when (args.firstOrNull()) {
         "--help", "-h", "help" -> Help
-        "sync" -> {
+        "sync", "conflicts" -> {
             require(args.size == 1) { USAGE }
-            RepositoryContextResolver.syncCommand(currentDirectory)
+            RepositoryContextResolver.syncCommand(currentDirectory).copy(action = args[0])
+        }
+        "resolve" -> {
+            require(args.size == 3 && args[1] in setOf("--ours", "--theirs", "--merged")) { USAGE }
+            val sync = RepositoryContextResolver.syncCommand(currentDirectory)
+            val root = sync.repository.resolve("branches").resolve(sync.encodedBranch)
+            val path = currentDirectory.toRealPath().resolve(args[2]).normalize()
+            require(args[2].isNotEmpty() && path.startsWith(root) && path != root) {
+                "Resolve a file inside the current branch"
+            }
+            sync.copy(action = args[1].removePrefix("--"), relativePath = root.relativize(path).toString())
         }
         "create", "delete" -> parseBranchCommand(args, currentDirectory)
         else -> Mount(parseArguments(args))

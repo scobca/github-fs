@@ -74,6 +74,7 @@ class MountMetadataTest {
         override suspend fun deleteBranch(owner: String, repository: String, branch: String): Unit = error("Unexpected API call")
         override suspend fun getDirectory(owner: String, repository: String, ref: String, path: String): List<RepositoryEntry> =
             error("Unexpected API call")
+        override suspend fun getBlob(owner: String, repository: String, sha: String): ByteArray = error("Unexpected API call")
         override suspend fun getFile(owner: String, repository: String, ref: String, path: String): ByteArray = error("Unexpected API call")
         override suspend fun createFile(
             owner: String,
