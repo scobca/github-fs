@@ -230,12 +230,14 @@ The branch and commit message are required. Creation accepts raw bytes, encodes 
 
 `renameFile` accepts `owner`, `repository`, `branch`, the old `path`, `newPath`, source `fileSha`, commit `message`, and optional `destinationSha` for replacement. It reuses the source blob through the [Git Trees API](https://docs.github.com/en/rest/git/trees), creates a commit based on the current head, and publishes it with a non-forced reference update. Omitting `destinationSha` requires the destination to be absent.
 
-## Test the Git mount
+## Run tests and style checks
 
-Run `./gradlew test` for the regular suite. With FUSE installed and mounting enabled, run:
+Run `./gradlew test ktlintCheck` with JDK 21 for the regular test suite and Kotlin style checks. The ktlint baselines record existing violations. New violations fail the style check.
+
+GitHub Actions runs tests and ktlint on pull requests, pushes to `main`, and manual runs. The test job includes the FUSE integration test. To include it locally, install FUSE, enable mounting, and run:
 
 ```sh
-GHFS_FUSE_TEST=1 ./gradlew test :app:installDist
+GHFS_FUSE_TEST=1 ./gradlew test
 ```
 
 The opt-in test mounts a disposable workspace twice and invokes the built launcher against a temporary local Git remote. It checks lazy reads, staging, branch switching, push and pull, merge abort, rebase conflict resolution, stash, file modes, symlinks and persistence across remounts. It requires macFUSE with `/sbin/umount` or Linux FUSE with `fusermount`.
