@@ -22,7 +22,6 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -32,6 +31,9 @@ import org.scobca.githubclient.api.dto.CreateFileResponseDto
 import org.scobca.githubclient.api.dto.EntryDto
 import org.scobca.githubclient.api.dto.IssueDto
 import org.scobca.githubclient.api.dto.RepositoryDto
+import org.scobca.githubclient.api.requests.CreateFileRequest
+import org.scobca.githubclient.api.requests.CreateReferenceRequest
+import org.scobca.githubclient.api.requests.DeleteFileRequest
 import org.scobca.githubclient.contracts.Branch
 import org.scobca.githubclient.contracts.Issue
 import org.scobca.githubclient.contracts.Repository
@@ -55,11 +57,13 @@ class GitHubApiClient(
         install(ContentNegotiation) {
             json(Json { ignoreUnknownKeys = true })
         }
+
         install(HttpTimeout) {
             requestTimeoutMillis = 15_000
             connectTimeoutMillis = 5_000
             socketTimeoutMillis = 15_000
         }
+
         defaultRequest {
             header(HttpHeaders.UserAgent, "github-fs")
             header("X-GitHub-Api-Version", "2022-11-28")
@@ -95,7 +99,7 @@ class GitHubApiClient(
 
     override suspend fun deleteBranch(owner: String, repository: String, branch: String) {
         val segments = listOf("repos", segment(owner), segment(repository), "git", "refs", "heads") +
-            branchSegments(branch)
+                branchSegments(branch)
         request(setOf(HttpStatusCode.NoContent)) {
             http.delete("https://api.github.com") {
                 url { appendPathSegments(segments) }
@@ -191,7 +195,7 @@ class GitHubApiClient(
 
     private fun contentsPath(owner: String, repository: String, path: String): List<String> =
         listOf("repos", segment(owner), segment(repository), "contents") +
-            if (path.isBlank()) emptyList() else path.split('/').map(::segment)
+                if (path.isBlank()) emptyList() else path.split('/').map(::segment)
 
     private fun segment(value: String): String {
         require(value.isNotBlank() && value != "." && value != ".." && '/' !in value) {
@@ -251,6 +255,7 @@ class GitHubApiClient(
             HttpStatusCode.NotFound -> throw NotFoundException()
             HttpStatusCode.Unauthorized -> throw UnauthorizedException()
             HttpStatusCode.TooManyRequests -> throw rateLimit(response)
+
             HttpStatusCode.Forbidden -> {
                 if (response.headers["X-RateLimit-Remaining"] == "0" ||
                     response.headers[HttpHeaders.RetryAfter] != null ||
@@ -258,6 +263,7 @@ class GitHubApiClient(
                 ) throw rateLimit(response)
                 throw ForbiddenException()
             }
+
             else -> {
                 val detail = runCatching {
                     Json.parseToJsonElement(response.bodyAsText()).jsonObject["message"]?.jsonPrimitive?.content
@@ -272,12 +278,3 @@ class GitHubApiClient(
         response.headers["X-RateLimit-Reset"],
     )
 }
-
-@Serializable
-private data class CreateReferenceRequest(val ref: String, val sha: String)
-
-@Serializable
-private data class CreateFileRequest(val message: String, val content: String, val branch: String)
-
-@Serializable
-private data class DeleteFileRequest(val message: String, val sha: String, val branch: String)

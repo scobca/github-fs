@@ -38,6 +38,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.time.Duration.Companion.milliseconds
 
 class FileMutationApiTest {
     @Test
@@ -258,14 +259,14 @@ class FileMutationApiTest {
             }
         }
         GitHubApiClient(engine = engine).use { client ->
-            withTimeout(5_000) {
+            withTimeout(5_000.milliseconds) {
                 val create = async { client.createFile("owner", "repo", "main", "file.txt", byteArrayOf(), "Create file") }
                 createStarted.await()
                 val delete = async(start = CoroutineStart.UNDISPATCHED) {
                     client.deleteFile("owner", "repo", "main", "file.txt", "blob-sha", "Delete file")
                 }
                 try {
-                    assertNull(withTimeoutOrNull(100) { deleteStarted.await() })
+                    assertNull(withTimeoutOrNull(100.milliseconds) { deleteStarted.await() })
                 } finally {
                     allowCreateResponse.complete(Unit)
                 }
@@ -289,7 +290,7 @@ class FileMutationApiTest {
             assertFailsWith<HttpFailureException> {
                 client.createFile("owner", "repo", "main", "file.txt", byteArrayOf(), "Create file")
             }
-            withTimeout(5_000) {
+            withTimeout(5_000.milliseconds) {
                 client.deleteFile("owner", "repo", "main", "file.txt", "blob-sha", "Delete file")
             }
         }
