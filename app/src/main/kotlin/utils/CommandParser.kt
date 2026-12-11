@@ -22,7 +22,9 @@ object CommandParser {
         "resolve" -> {
             require(args.size == 3 && args[1] in setOf("--ours", "--theirs", "--merged")) { USAGE }
             val sync = RepositoryContextResolver.syncCommand(currentDirectory)
-            val root = sync.repository.resolve("branches").resolve(sync.encodedBranch)
+            // A single-branch mount can sync directly from its root.
+            val root = if (RepositoryContextResolver.branchAtRoot(sync)) sync.repository
+                else sync.repository.resolve("branches").resolve(sync.encodedBranch)
             val path = currentDirectory.toRealPath().resolve(args[2]).normalize()
             require(args[2].isNotEmpty() && path.startsWith(root) && path != root) {
                 "Resolve a file inside the current branch"
