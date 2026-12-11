@@ -26,6 +26,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.scobca.githubclient.FileChange
+import org.scobca.githubclient.blobSha
 import org.scobca.githubclient.GitHubClient
 import org.scobca.githubclient.api.dto.BranchDto
 import org.scobca.githubclient.api.dto.CreateFileResponseDto
@@ -256,34 +258,82 @@ class GitHubApiClient(
             if (destination?.sha != destinationSha || destination != null && (destination.type != "blob" || destination.mode !in setOf("100644", "100755"))) {
                 throw HttpFailureException(409, "Destination file changed")
             }
-            val tree = request(setOf(HttpStatusCode.Created)) {
-                http.post("https://api.github.com") {
-                    url { appendPathSegments(git + "trees", encodeSlash = true) }
-                    header(HttpHeaders.Accept, "application/vnd.github+json")
-                    header(HttpHeaders.ContentType, "application/json")
-                    setBody(CreateTreeRequest(root, listOf(
-                        removalChange(root, path, newPath, source, trees),
-                        TreeChange(newPath, source.mode, "blob", source.sha),
-                    )))
-                }
-            }.body<GitObjectDto>().sha
-            val commit = request(setOf(HttpStatusCode.Created)) {
-                http.post("https://api.github.com") {
-                    url { appendPathSegments(git + "commits", encodeSlash = true) }
-                    header(HttpHeaders.Accept, "application/vnd.github+json")
-                    header(HttpHeaders.ContentType, "application/json")
-                    setBody(CreateGitCommitRequest(message, tree, listOf(head)))
-                }
-            }.body<GitObjectDto>().sha
-            request(setOf(HttpStatusCode.OK)) {
-                http.patch("https://api.github.com") {
-                    url { appendPathSegments(git + listOf("refs", "heads") + branchPath, encodeSlash = true) }
-                    header(HttpHeaders.Accept, "application/vnd.github+json")
-                    header(HttpHeaders.ContentType, "application/json")
-                    setBody(UpdateReferenceRequest(commit, force = false))
-                }
-            }
+            publish(git, branchPath, head, root, message, listOf(
+                removalChange(root, path, newPath, source, trees),
+                TreeChange(newPath, source.mode, "blob", source.sha),
+            ))
             result
+        }
+    }
+
+    override suspend fun commitFiles(
+        owner: String, repository: String, branch: String, changes: Map<String, FileChange>,
+    ): Map<String, String> = fileMutationMutex.withLock {
+        if (changes.isEmpty()) return@withLock emptyMap()
+        val git = listOf("repos", segment(owner), segment(repository), "git")
+        val branchPath = branchSegments(branch)
+        changes.keys.forEach { it.split('/').forEach(::segment) }
+        val head = get(git + listOf("ref", "heads") + branchPath).body<GitReferenceDto>().target.sha
+        val root = get(git + listOf("commits", segment(head))).body<GitCommitDto>().tree.sha
+        val trees = mutableMapOf<String, GitTreeDto>()
+        val originals = changes.mapValues { (path, change) ->
+            val entry = treeEntry(git, root, path, trees)
+            if (entry?.sha != change.expectedSha ||
+                entry != null && (entry.type != "blob" || entry.mode !in setOf("100644", "100755"))) {
+                throw HttpFailureException(409, "File changed: $path")
+            }
+            entry
+        }
+        val saved = mutableMapOf<String, String>()
+        val edits = changes.mapNotNull { (path, change) ->
+            val original = originals[path]
+            val mode = originals[change.modeFrom ?: path]?.mode ?: original?.mode ?: "100644"
+            val sha = change.content?.let { bytes ->
+                val hash = blobSha(bytes)
+                if (hash == original?.sha || hash == originals[change.modeFrom]?.sha) return@let hash
+                request(setOf(HttpStatusCode.Created)) {
+                    http.post("https://api.github.com") {
+                        url { appendPathSegments(git + "blobs", encodeSlash = true) }
+                        header(HttpHeaders.ContentType, "application/json")
+                        setBody(mapOf("encoding" to "base64", "content" to Base64.getEncoder().encodeToString(bytes)))
+                    }
+                }.body<GitObjectDto>().sha
+            }
+            if (sha != null) saved[path] = sha
+            if (sha == original?.sha && (sha == null || mode == original?.mode)) null
+            else TreeChange(path, mode, "blob", sha)
+        }
+        if (edits.isNotEmpty()) publish(git, branchPath, head, root, "Sync GitHubFS changes", edits)
+        saved
+    }
+
+    private suspend fun publish(
+        git: List<String>, branchPath: List<String>, head: String, root: String,
+        message: String, changes: List<TreeChange>,
+    ) {
+        val tree = request(setOf(HttpStatusCode.Created)) {
+            http.post("https://api.github.com") {
+                url { appendPathSegments(git + "trees", encodeSlash = true) }
+                header(HttpHeaders.Accept, "application/vnd.github+json")
+                header(HttpHeaders.ContentType, "application/json")
+                setBody(CreateTreeRequest(root, changes))
+            }
+        }.body<GitObjectDto>().sha
+        val commit = request(setOf(HttpStatusCode.Created)) {
+            http.post("https://api.github.com") {
+                url { appendPathSegments(git + "commits", encodeSlash = true) }
+                header(HttpHeaders.Accept, "application/vnd.github+json")
+                header(HttpHeaders.ContentType, "application/json")
+                setBody(CreateGitCommitRequest(message, tree, listOf(head)))
+            }
+        }.body<GitObjectDto>().sha
+        request(setOf(HttpStatusCode.OK)) {
+            http.patch("https://api.github.com") {
+                url { appendPathSegments(git + listOf("refs", "heads") + branchPath, encodeSlash = true) }
+                header(HttpHeaders.Accept, "application/vnd.github+json")
+                header(HttpHeaders.ContentType, "application/json")
+                setBody(UpdateReferenceRequest(commit, force = false))
+            }
         }
     }
 
@@ -292,7 +342,7 @@ class GitHubApiClient(
         val parts = path.split('/')
         for ((index, name) in parts.withIndex()) {
             val tree = cache[sha] ?: get(git + listOf("trees", segment(sha))).body<GitTreeDto>().also { cache[sha] = it }
-            if (tree.truncated) throw HttpFailureException(409, "Cannot safely rename using a truncated Git tree")
+            if (tree.truncated) throw HttpFailureException(409, "Cannot safely modify a truncated Git tree")
             val entry = tree.tree.firstOrNull { it.path == name } ?: return null
             if (index == parts.lastIndex) return entry
             if (entry.type != "tree") throw HttpFailureException(409, "A parent path is not a directory")

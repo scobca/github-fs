@@ -17,6 +17,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import org.scobca.githubclient.FileChange
 import org.scobca.githubclient.exception.ForbiddenException
 import org.scobca.githubclient.exception.HttpFailureException
 import org.scobca.githubclient.exception.NotFoundException
@@ -153,6 +154,31 @@ class RenameFileApiTest {
         assertTrue(graph.engine.requestHistory.all { it.method == HttpMethod.Get })
     }
 
+    @Test
+    fun `sync checks the whole batch before uploading and publishes one binary-safe tree`() = runBlocking<Unit> {
+        val graph = Graph(root = listOf(entry("old", "100755"), entry("gone", sha = "delete-sha")))
+        val changes = mapOf(
+            "new" to FileChange(null, byteArrayOf(0, -1), modeFrom = "old"),
+            "old" to FileChange("source-sha", null),
+            "gone" to FileChange("delete-sha", null),
+        )
+        GitHubApiClient(engine = graph.engine).use { client ->
+            assertFailsWith<HttpFailureException> {
+                client.commitFiles("owner", "repo", "feat/example", changes + ("gone" to FileChange("stale", null)))
+            }
+            assertTrue(graph.engine.requestHistory.all { it.method == HttpMethod.Get })
+            assertEquals(mapOf("new" to "binary-sha"), client.commitFiles("owner", "repo", "feat/example", changes))
+        }
+        assertEquals(JsonArray(listOf(
+            change("new", "100755", "blob", "binary-sha"),
+            change("old", "100755", "blob", null),
+            change("gone", "100644", "blob", null),
+        )), graph.treeBody?.get("tree"))
+        assertEquals(1, graph.engine.requestHistory.count { it.url.encodedPath.endsWith("/git/commits") })
+        assertEquals(JsonPrimitive(false), graph.refBody?.get("force"))
+        assertTrue(graph.published)
+    }
+
     private class Graph(root: List<JsonObject> = listOf(entry("old.txt"))) {
         val trees = mutableMapOf("root-tree" to root)
         var treeBody: JsonObject? = null
@@ -171,6 +197,11 @@ class RenameFileApiTest {
                     put("tree", JsonArray(trees.getValue(path.substringAfterLast('/'))))
                     put("truncated", truncated)
                 }.toString()
+                request.method == HttpMethod.Post && path.endsWith("/git/blobs") -> {
+                    assertEquals(JsonPrimitive("base64"), body?.get("encoding"))
+                    assertEquals(JsonPrimitive("AP8="), body?.get("content"))
+                    """{"sha":"binary-sha"}"""
+                }
                 request.method == HttpMethod.Post && path.endsWith("/git/trees") -> {
                     treeBody = body
                     """{"sha":"new-tree"}"""

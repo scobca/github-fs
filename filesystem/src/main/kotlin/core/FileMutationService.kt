@@ -7,6 +7,8 @@ import helpers.resolveGithubPath
 import jnr.constants.platform.OpenFlags
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.scobca.githubclient.FileChange
+import org.scobca.githubclient.blobSha
 import ru.serce.jnrfuse.ErrorCodes
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.DirectoryNotEmptyException
@@ -16,9 +18,12 @@ import java.nio.file.ReadOnlyFileSystemException
 import java.time.Instant
 import java.io.IOException
 
+enum class CommitMode { AUTO, MANUAL }
+
 class FileMutationService(
     private val nodeProvider: NodeProvider,
     val writable: Boolean = false,
+    private val mode: CommitMode = CommitMode.AUTO,
 ) {
     private class FileState(
         var path: String,
@@ -28,6 +33,7 @@ class FileMutationService(
         val local: Boolean = false,
         var dirty: Boolean = !committed,
         var blobSha: String? = null,
+        var modeFrom: String? = null,
         var linked: Boolean = true,
         var saveFailed: Boolean = false,
     )
@@ -36,6 +42,8 @@ class FileMutationService(
 
     private val mutex = Mutex()
     private val pending = linkedMapOf<String, FileState>()
+    // Retain the original SHA even if a deleted path is recreated before sync.
+    private val deleted = mutableMapOf<String, String>()
     private val hidden = mutableMapOf<String, FileState>()
     private val directories = linkedSetOf<String>()
     private val timestamps = mutableMapOf<String, NodeTimestamps>()
@@ -58,6 +66,7 @@ class FileMutationService(
             emptyList()
         }
         val entries = remote.associateByTo(linkedMapOf()) { it.name }
+        deleted.keys.filter { parent(it) == path }.forEach { entries.remove(it.substringAfterLast('/')) }
         directories.filter { parent(it) == path }.forEach { entries[it.substringAfterLast('/')] = directoryInfo(it) }
         pending.values.filter { parent(it.path) == path }.forEach { entries[it.path.substringAfterLast('/')] = info(it) }
         return entries.values.toList()
@@ -92,7 +101,7 @@ class FileMutationService(
         if (lookupLocked(path) != null) throw FileAlreadyExistsException(path)
         rememberParents(path)
         val times = NodeTimestamps(Instant.now())
-        val file = FileState(path, byteArrayOf(), times, committed = false, local = true)
+        val file = FileState(path, byteArrayOf(), times, committed = path in deleted, local = true, dirty = true, blobSha = deleted[path])
         pending[path] = file
         timestamps[path] = times
         directoryChanged(parent(path))
@@ -103,9 +112,17 @@ class FileMutationService(
         val info = lookupLocked(path) ?: throw NoSuchFileException(path)
         if (info.type != NodeInfo.Type.FILE) throw IsDirectoryException(path)
         val writing = flags and OpenFlags.O_ACCMODE.intValue() != OpenFlags.O_RDONLY.intValue()
+        if (isSyncFile(path)) {
+            if (!writing) throw FsOperationException(ErrorCodes.EACCES(), "Write-only control file")
+            return@withLock addHandle(FileState(path, byteArrayOf(), null, committed = true), flags, false)
+        }
         val staged = hidden[path] ?: localFile(path)
-        if (writing && (!writable || staged?.local != true)) throw ReadOnlyFileSystemException()
-        val file = staged ?: FileState(path, nodeProvider.readFile(path), info.timestamps, committed = true)
+        if (writing) requireWritableContent(path)
+        val file = staged ?: if (writable && resolveGithubPath(path) is FsPath.Content) {
+            loadFile(path)
+        } else {
+            FileState(path, nodeProvider.readFile(path), info.timestamps, committed = true)
+        }
         if (flags and OpenFlags.O_TRUNC.intValue() != 0) {
             if (!writing) throw FsOperationException(ErrorCodes.EACCES(), "Truncation requires write access")
             resize(file, 0)
@@ -124,6 +141,19 @@ class FileMutationService(
 
     suspend fun write(handle: Long, content: ByteArray, offset: Long): Int = mutex.withLock {
         require(offset >= 0) { "Negative write offset" }
+        val path = handle(handle).file.path
+        if (isSyncFile(path)) {
+            val request = content.decodeToString()
+            require(offset == 0L && request.endsWith('\n') && request.count { it == '\n' } == 1)
+            val root = "${parent(path)}/branches/${request.dropLast(1)}"
+            try {
+                syncLocked(root)
+            } catch (cause: Exception) {
+                System.err.println("Could not sync '$root': ${cause.message}")
+                throw cause
+            }
+            return@withLock content.size
+        }
         val opened = writableHandle(handle)
         val file = opened.file
         val start = if (opened.flags and OpenFlags.O_APPEND.intValue() != 0) file.content.size.toLong() else offset
@@ -139,11 +169,17 @@ class FileMutationService(
 
     suspend fun truncate(path: String, size: Long) = mutex.withLock {
         requireWritableContent(path)
-        val file = localFile(path) ?: run {
-            if (lookupLocked(path) == null) throw NoSuchFileException(path)
-            throw ReadOnlyFileSystemException()
-        }
+        val file = localFile(path) ?: loadFile(path)
         resize(file, size)
+        if (handles.values.none { it.file === file && it.saveOnClose }) save(file)
+    }
+
+    private suspend fun loadFile(path: String): FileState {
+        val sha = nodeProvider.fileEntry(path).sha ?: throw IOException("Missing blob SHA for '$path'")
+        val bytes = nodeProvider.readFile(path).copyOf()
+        // Directory and byte caches expire independently. Never edit stale bytes against a newer SHA.
+        if (blobSha(bytes) != sha) throw IOException("File changed while opening '$path'")
+        return FileState(path, bytes, timestamps[path], committed = true, local = true, blobSha = sha)
     }
 
     suspend fun truncateHandle(handle: Long, size: Long) = mutex.withLock { resize(writableHandle(handle).file, size) }
@@ -191,11 +227,11 @@ class FileMutationService(
         requireDirectory(parent(newpath))
         val destinationInfo = lookupLocked(newpath)
         if (destinationInfo?.type == NodeInfo.Type.DIRECTORY) throw IsDirectoryException(newpath)
-        val sourceFile = localFile(oldpath)
+        val sourceFile = localFile(oldpath) ?: if (mode == CommitMode.MANUAL) loadFile(oldpath) else null
         val destinationFile = localFile(newpath)
         val destinationSha = when {
             destinationFile != null && !destinationFile.committed -> null
-            destinationInfo == null -> null
+            destinationInfo == null -> deleted[newpath]
             else -> destinationFile?.blobSha ?: nodeProvider.fileEntry(newpath).sha
                 ?: throw IOException("GitHub omitted the blob SHA for '$newpath'")
         }
@@ -204,7 +240,12 @@ class FileMutationService(
         val destinationStates = (listOfNotNull(destinationFile) + handles.values.map { it.file }
             .filter { it.path == newpath && it.linked }).distinct()
 
-        if (sourceFile == null || sourceFile.committed) {
+        if (mode == CommitMode.MANUAL) {
+            requireNotNull(sourceFile)
+            if (sourceFile.committed) deleted[oldpath] = requireNotNull(sourceFile.blobSha)
+            if (sourceFile.modeFrom == null && sourceFile.committed) sourceFile.modeFrom = source.path
+            sourceFile.dirty = true
+        } else if (sourceFile == null || sourceFile.committed) {
             if (sourceFile != null) save(sourceFile)
             nodeProvider.renameFile(oldpath, newpath, sourceFile?.blobSha, destinationSha)
         }
@@ -221,7 +262,7 @@ class FileMutationService(
             it.timestamps = times ?: it.timestamps
             it.saveFailed = false
         }
-        if (sourceFile != null && !sourceFile.committed) {
+        if (sourceFile != null && sourceFile.dirty) {
             sourceFile.committed = destinationSha != null
             sourceFile.blobSha = destinationSha
             pending[newpath] = sourceFile
@@ -249,14 +290,17 @@ class FileMutationService(
     private suspend fun unlinkLocked(path: String) {
         val info = lookupLocked(path) ?: throw NoSuchFileException(path)
         if (info.type == NodeInfo.Type.DIRECTORY) throw IsDirectoryException(path)
-        val staged = pending[path]
-        if (staged != null) {
-            if (staged.committed) nodeProvider.deleteFile(path, staged.blobSha)
-            pending.remove(path)
-            staged.linked = false
-        } else {
-            nodeProvider.deleteFile(path)
+        val staged = localFile(path)
+        if (staged == null || staged.committed) {
+            if (mode == CommitMode.MANUAL) {
+                deleted[path] = staged?.blobSha ?: nodeProvider.fileEntry(path).sha
+                    ?: throw IOException("Missing blob SHA for '$path'")
+            } else {
+                nodeProvider.deleteFile(path, staged?.blobSha)
+            }
         }
+        pending.remove(path)
+        staged?.linked = false
         handles.values.filter { it.file.path == path && it.file.linked }.forEach { it.file.linked = false }
         rememberParents(path)
         timestamps.remove(path)
@@ -276,16 +320,25 @@ class FileMutationService(
     }
 
     suspend fun canWrite(path: String, type: NodeInfo.Type): Boolean = mutex.withLock {
-        writable && when (resolveGithubPath(path)) {
+        writable && (isSyncFile(path) || when (resolveGithubPath(path)) {
             is FsPath.BranchRoot -> type == NodeInfo.Type.DIRECTORY
-            is FsPath.Content -> type == NodeInfo.Type.DIRECTORY || localFile(path) != null
+            is FsPath.Content -> true
             else -> false
-        }
+        })
     }
 
-    private suspend fun lookupLocked(path: String): NodeInfo? = hidden[path]?.let { info(it).copy(name = path.substringAfterLast('/')) }
-        ?: pending[path]?.let(::info)
-        ?: if (path in directories) directoryInfo(path) else nodeProvider.lookup(path)?.copy(timestamps = timestamps[path])
+    // Outside the branch namespace, so no repository file can shadow the control path.
+    private fun isSyncFile(path: String) = writable && mode == CommitMode.MANUAL &&
+        path.endsWith("/$SYNC_FILE") && resolveGithubPath(parent(path)) is FsPath.Repository
+
+    private suspend fun lookupLocked(path: String): NodeInfo? = when {
+        isSyncFile(path) -> NodeInfo(SYNC_FILE, NodeInfo.Type.FILE)
+        path in hidden -> info(hidden.getValue(path)).copy(name = path.substringAfterLast('/'))
+        path in pending -> info(pending.getValue(path))
+        path in directories -> directoryInfo(path)
+        path in deleted -> null
+        else -> nodeProvider.lookup(path)?.copy(timestamps = timestamps[path])
+    }
 
     private fun directoryInfo(path: String) = NodeInfo(path.substringAfterLast('/'), NodeInfo.Type.DIRECTORY, timestamps = timestamps[path])
 
@@ -361,11 +414,42 @@ class FileMutationService(
         file.saveFailed = false
     }
 
+    private suspend fun syncLocked(root: String) {
+        if (!writable || mode != CommitMode.MANUAL) throw ReadOnlyFileSystemException()
+        val branch = resolveGithubPath(root) as? FsPath.BranchRoot ?: throw IllegalArgumentException("Expected branch root")
+        val prefix = "$root/"
+        val files = pending.values.filter { it.path.startsWith(prefix) }
+        val changes = mutableMapOf<String, FileChange>()
+        deleted.forEach { (path, sha) ->
+            if (path.startsWith(prefix)) changes[path.removePrefix(prefix)] = FileChange(sha, null)
+        }
+        for (file in files) {
+            changes[file.path.removePrefix(prefix)] = FileChange(file.blobSha, file.content, file.modeFrom)
+        }
+        if (changes.isEmpty()) return
+        val saved = nodeProvider.commitFiles(branch, changes)
+        for (file in files) {
+            file.blobSha = saved.getValue(file.path.removePrefix(prefix))
+            file.modeFrom = null
+            file.committed = true
+            file.dirty = false
+            pending.remove(file.path)
+        }
+        deleted.keys.removeAll { it.startsWith(prefix) }
+    }
+
     private suspend fun save(file: FileState) {
+        if (mode == CommitMode.MANUAL) return
         if (!file.dirty || !file.linked) return
         try {
             val entry = if (file.committed) {
                 val sha = file.blobSha ?: throw IOException("GitHub omitted the blob SHA for '${file.path}'")
+                if (blobSha(file.content) == sha) {
+                    file.dirty = false
+                    file.saveFailed = false
+                    pending.remove(file.path)
+                    return
+                }
                 nodeProvider.updateFile(file.path, file.content, sha)
             } else {
                 nodeProvider.createFile(file.path, file.content)
@@ -388,6 +472,7 @@ class FileMutationService(
     private fun tooLarge(): Nothing = throw FsOperationException(ErrorCodes.EFBIG(), "File exceeds the 100 MiB staging limit")
 
     companion object {
+        const val SYNC_FILE = ".ghfs-sync"
         const val MAX_FILE_SIZE = 100L * 1024 * 1024
         private val HIDDEN_NAME = Regex("\\.fuse_hidden[0-9a-f]{16}")
     }

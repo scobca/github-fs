@@ -1,5 +1,7 @@
 package org.scobca.app.utils
 
+import core.CommitMode
+import org.scobca.app.commands.Sync
 import core.configs.MountMetadata
 import org.junit.jupiter.api.io.TempDir
 import org.scobca.app.commands.CreateBranch
@@ -98,6 +100,26 @@ class CommandParserTest {
         )) {
             assertFailsWith<IllegalArgumentException> { CommandParser.parseCommand(args, directory) }
         }
+    }
+
+    @Test
+    fun `mount flags default to auto and reject ambiguous modes`() {
+        assertEquals(CommitMode.AUTO, ArgumentsParser.parseArguments(emptyArray()).commitMode)
+        assertEquals(CommitMode.AUTO, ArgumentsParser.parseArguments(arrayOf("--commit-mode", "auto")).commitMode)
+        assertEquals(CommitMode.MANUAL, ArgumentsParser.parseArguments(arrayOf("mnt", "--commit-mode", "manual")).commitMode)
+        for (args in listOf(arrayOf("--commit-mode"), arrayOf("--commit-mode", "other"),
+            arrayOf("--commit-mode", "auto", "--commit-mode", "manual"))) {
+            assertFailsWith<IllegalArgumentException> { ArgumentsParser.parseArguments(args) }
+        }
+    }
+
+    @Test
+    fun `sync resolves the current branch and rejects repository root`() {
+        val directory = mountedDirectory()
+        val repo = directory.toRealPath().parent.parent.parent
+        assertEquals(Sync(repo, "current"), CommandParser.parseCommand(arrayOf("sync"), directory))
+        assertFailsWith<IllegalArgumentException> { CommandParser.parseCommand(arrayOf("sync"), repo) }
+        assertFailsWith<IllegalArgumentException> { CommandParser.parseCommand(arrayOf("sync", "other"), directory) }
     }
 
     private fun mountedDirectory(): Path {

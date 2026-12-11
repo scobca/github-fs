@@ -1,6 +1,6 @@
 # GitHubFS
 
-GitHubFS mounts a user's public GitHub repositories as a file system. Repository contents are available under `/<repository>/branches/<branch>/`. Authenticated mounts support creating and deleting regular files inside branches. Branch names containing `/` are shown with `%2F` in the mounted path.
+GitHubFS mounts a user's public GitHub repositories as a file system. Repository contents are available under `/<repository>/branches/<branch>/`. Authenticated mounts support creating, editing, renaming and deleting regular files inside branches. Branch names containing `/` are shown with `%2F` in the mounted path.
 
 ## Run
 
@@ -51,7 +51,30 @@ Use the installed `ghfs` launcher for commands that depend on the current direct
 
 To build a `ghfs` launcher instead of using Gradle each time, run `./gradlew :app:installDist`. The launcher is generated at `app/build/install/ghfs/bin/ghfs`.
 
-## Create and delete mounted files
+## Choose when to commit
+
+The mount defaults to `--commit-mode auto`. With a writable token, saving a new or existing file commits it to its GitHub branch on flush, fsync or close. Synchronous writes and standalone truncation also save immediately. Editors that save by writing a temporary file and renaming it may produce multiple commits.
+
+To group changes, start the mount in manual mode:
+
+```sh
+ghfs /path/to/mnt --owner scobca --commit-mode manual
+```
+
+In another terminal, run the installed launcher from the branch or any of its subdirectories:
+
+```sh
+cd /path/to/mnt/branch-yard/branches/main
+printf 'One\n' > first.txt
+printf 'Two\n' > second.txt
+ghfs sync
+```
+
+`ghfs sync` commits all pending creations, edits, renames and deletions in **the current branch** together. Other branches are untouched. Repeating it with no changes creates no commit. The command writes the encoded branch name to a virtual control file at `<repository>/.ghfs-sync`. The running mount uses its own token. On conflict, check the mounting terminal and copy your edits elsewhere before remounting.
+
+**Unsynced changes live only in memory.** In manual mode even fsync and close leave changes local. Run `ghfs sync` before unmounting or quitting.
+
+## Work with mounted files
 
 Set `GITHUB_TOKEN` before mounting, with `Contents: write` permission for the target repository:
 
@@ -75,13 +98,13 @@ rm test/nested/hello.txt
 rmdir test/nested test
 ```
 
-New files are buffered locally, visible to reads and directory listings immediately, and committed through GitHub on `flush`/`fsync` or final close. Repeated flushes without changes create no extra commits. Writes may continue through an already open new-file handle after `fsync`; subsequent saves use the returned blob SHA to detect conflicts. Deleting a saved file creates a commit; deleting a never-saved pending file cancels its creation.
+In automatic mode, new files are buffered locally, visible to reads and directory listings immediately, and committed through GitHub on `flush`/`fsync` or final close. Repeated flushes without changes create no extra commits. Writes may continue through an already open new-file handle after `fsync`; subsequent saves use the returned blob SHA to detect conflicts. Deleting a saved file creates a commit; deleting a never-saved pending file cancels its creation.
 
 `mkdir` creates local directories without commits or placeholder files. Saving a file inside them commits its complete path, which makes the parent directories appear on GitHub. Empty directories remain visible in the current mount, including after their last file is deleted, and disappear on remount. `rmdir` removes empty directories locally; non-empty directories must be emptied first (or removed using `rm -r`, which commits the file deletions).
 
 If saving fails, the operation reports an error and logs it in the mounting terminal. Pending data remains readable in the current mount and can be copied elsewhere or explicitly retried by opening the file for writing and synchronizing/closing it. Pending data is held in memory (up to 100 MiB per file) and is lost on unmount or process exit.
 
-Without a token, the mount remains read-only. The mount root, repository directories, `branches`, branch roots, and `.ghfs.json` cannot be replaced or deleted through file operations. Existing files can be read, renamed, and deleted; reopening a saved file for editing, renaming directories, links, and permission changes are not supported yet. Remount after upgrading to enable the new FUSE callbacks.
+Without a token, the mount remains read-only. The mount root, repository directories, `branches`, branch roots, and `.ghfs.json` cannot be replaced or deleted through file operations. Directory renames, links, and permission changes are unsupported. Remount after upgrading to enable the new FUSE callbacks.
 
 ## Rename and move files
 
@@ -93,7 +116,7 @@ mkdir -p test/nested
 mv renamed.txt test/nested/renamed.txt
 ```
 
-Renaming a saved file uses the Git Database API to remove the source path and add the destination in one commit, preserving its blob and executable mode. An existing regular destination file is replaced. Both revisions are checked against the captured branch tree, and the branch reference is updated without force; conflicts leave local names and buffers intact. If an open new file has unsynchronized edits, those edits are synchronized before its remote rename. Renaming a file that has never been saved changes only its local path; the next synchronization saves it under the new name.
+In automatic mode, renaming a saved file uses the Git Database API to remove the source path and add the destination in one commit, preserving its blob and executable mode. An existing regular destination file is replaced. Both revisions are checked against the captured branch tree, and the branch reference is updated without force; conflicts leave local names and buffers intact. If an open new file has unsynchronized edits, those edits are synchronized before its remote rename. Renaming a file that has never been saved changes only its local path; the next synchronization saves it under the new name.
 
 Open descriptors continue to refer to their file after renaming, and readers of an overwritten destination retain its old contents until closed. Empty source directories remain local until remounting. Renaming directories is not supported. The rename callback returns `EXDEV` across repositories or branches; tools such as `mv` may then fall back to copying and deleting, which produces separate commits.
 
@@ -125,6 +148,6 @@ GitHubApiClient(token = System.getenv("GITHUB_TOKEN")).use { client ->
 
 The branch and commit message are required. Creation accepts raw bytes, encodes them as Base64, and returns a `RepositoryEntry` with the file's blob SHA. It creates a new file and does not overwrite existing files. Deletion requires the current blob SHA, available from `createFile` or `getDirectory`; a commit SHA is not a substitute. Each successful operation creates a commit and requires a token with `Contents: write` permission for the repository.
 
-`updateFile` accepts the same arguments as `createFile` plus the current `fileSha` and returns updated metadata. FUSE uses it when an open newly created file is written again after synchronization. File mutations on a single client instance run serially. Conflicts with external changes are returned to the caller without automatic retries.
+`updateFile` accepts the same arguments as `createFile` plus the current `fileSha` and returns updated metadata. Automatic mode uses it for edits to saved files. File mutations on a single client instance run serially. Conflicts with external changes are returned to the caller without automatic retries.
 
 `renameFile` accepts `owner`, `repository`, `branch`, the old `path`, `newPath`, source `fileSha`, commit `message`, and optional `destinationSha` for replacement. It reuses the source blob through the [Git Trees API](https://docs.github.com/en/rest/git/trees), creates a commit based on the current head, and publishes it with a non-forced reference update. Omitting `destinationSha` requires the destination to be absent.
