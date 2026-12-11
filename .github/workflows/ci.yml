@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install FUSE 2
+        if: hashFiles('app/src/test/**/GitMountIntegrationTest.kt') != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fuse
+          if [[ ! -c /dev/fuse ]]; then
+            sudo modprobe fuse
+          fi
+          test -r /dev/fuse && test -w /dev/fuse
+      - name: Run tests
+        env:
+          GHFS_FUSE_TEST: '1'
+        run: ./gradlew --no-daemon test
+
+  style:
+    name: Kotlin style
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Check Kotlin style
+        run: ./gradlew --no-daemon ktlintCheck

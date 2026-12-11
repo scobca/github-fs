@@ -2,6 +2,10 @@
 
 GitHubFS mounts a user's public GitHub repositories as a file system. Repository contents are available under `/<repository>/branches/<branch>/`. Authenticated mounts support creating, editing, renaming and deleting regular files inside branches. Branch names containing `/` are shown with `%2F` in the mounted path.
 
+## Tests and Kotlin style
+
+Run `./gradlew test ktlintCheck` with JDK 21. GitHub Actions runs both checks on pull requests, pushes to `main`, and manual runs. The ktlint baselines record existing violations. New violations fail the style check.
+
 ## Run
 
 ```sh
