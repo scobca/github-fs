@@ -21,3 +21,11 @@ application {
 tasks.named<JavaExec>("run") {
     workingDir = rootProject.projectDir
 }
+
+if (providers.environmentVariable("GHFS_FUSE_TEST").orNull == "1") {
+    tasks.test {
+        dependsOn(tasks.installDist)
+        outputs.upToDateWhen { false }
+        outputs.cacheIf { false }
+    }
+}
