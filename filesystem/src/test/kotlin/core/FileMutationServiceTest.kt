@@ -114,7 +114,10 @@ class FileMutationServiceTest {
         assertEquals(1, client.creations.size)
         assertEquals(listOf(firstSha, secondSha), client.updates.map { it.sha })
         assertContentEquals("second!".toByteArray(), client.files.getValue("main" to "new.txt").content)
-        assertFailsWith<ReadOnlyFileSystemException> { files.open(path, writeFlags) }
+        val reopened = files.open(path, writeFlags)
+        files.write(reopened, "S".toByteArray(), 0)
+        files.release(reopened)
+        assertContentEquals("Second!".toByteArray(), client.files.getValue("main" to "new.txt").content)
     }
 
     @Test
@@ -248,7 +251,7 @@ class FileMutationServiceTest {
         assertFailsWith<NoSuchFileException> { files.create("$root/missing/new.txt", writeFlags) }
         assertFailsWith<NotDirectoryException> { files.create("$root/existing.txt/new.txt", writeFlags) }
         assertFailsWith<IsDirectoryException> { files.unlink("$root/dir") }
-        assertFailsWith<ReadOnlyFileSystemException> { files.open("$root/existing.txt", writeFlags) }
+        assertFailsWith<ReadOnlyFileSystemException> { files.open("/.ghfs.json", writeFlags) }
         val path = "$root/new.txt"
         val results = listOf(async { runCatching { files.create(path, writeFlags) } }, async { runCatching { files.create(path, writeFlags) } }).awaitAll()
         assertEquals(1, results.count { it.isSuccess })

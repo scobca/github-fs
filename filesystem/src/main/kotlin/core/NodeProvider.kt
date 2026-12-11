@@ -12,6 +12,7 @@ import helpers.encodeBranchName
 import helpers.resolveGithubPath
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.scobca.githubclient.FileChange
 import org.scobca.githubclient.GitHubClient
 import org.scobca.githubclient.contracts.Branch
 import org.scobca.githubclient.contracts.Repository
@@ -171,6 +172,14 @@ class NodeProvider(
                 throw NoSuchFileException(path)
             }
         }
+    }
+
+    suspend fun commitFiles(branch: FsPath.BranchRoot, changes: Map<String, FileChange>): Map<String, String> {
+        val saved = client.commitFiles(config.owner, branch.repo, branch.branch, changes)
+        for ((path, change) in changes) {
+            invalidateAfterMutation(FsPath.Content(branch.repo, branch.branch, path), change.content)
+        }
+        return saved
     }
 
     suspend fun createFile(path: String, content: ByteArray): RepositoryEntry {

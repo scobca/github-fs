@@ -1,3 +1,4 @@
+import core.CommitMode
 import core.FileMutationService
 import core.FsOperationException
 import core.IsDirectoryException
@@ -32,16 +33,18 @@ fun mountFileSystem(
     mountPoint: Path,
     nodeProvider: NodeProvider,
     writable: Boolean = false,
+    mode: CommitMode = CommitMode.AUTO,
 ) {
     val options = if (writable) "rw,attr_timeout=0,entry_timeout=0,negative_timeout=0" else "ro"
-    FileSystem(nodeProvider, writable).mount(mountPoint, true, false, arrayOf("-o", options))
+    FileSystem(nodeProvider, writable, mode).mount(mountPoint, true, false, arrayOf("-o", options))
 }
 
 internal class FileSystem(
     nodeProvider: NodeProvider,
     writable: Boolean = false,
+    mode: CommitMode = CommitMode.AUTO,
 ) : FuseStubFS() {
-    private val files = FileMutationService(nodeProvider, writable)
+    private val files = FileMutationService(nodeProvider, writable, mode)
     private val mountedAt = Instant.now()
     private val rateLimitReported = AtomicBoolean(false)
 

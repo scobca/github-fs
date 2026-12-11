@@ -1,5 +1,7 @@
 package core
 
+import org.scobca.githubclient.FileChange
+import org.scobca.githubclient.blobSha
 import org.scobca.githubclient.GitHubClient
 import org.scobca.githubclient.contracts.Branch
 import org.scobca.githubclient.contracts.Issue
@@ -24,7 +26,6 @@ internal class InMemoryGitHubClient : GitHubClient {
     var deleteFailure: RuntimeException? = null
     var createAttempts = 0
     var fileRequests = 0
-    private var nextSha = 1
 
     init {
         put("main", "existing.txt", "original".toByteArray())
@@ -32,7 +33,7 @@ internal class InMemoryGitHubClient : GitHubClient {
     }
 
     fun put(branch: String, path: String, content: ByteArray): Revision =
-        Revision(content.copyOf(), "blob-${nextSha++}").also { files[branch to path] = it }
+        Revision(content.copyOf(), blobSha(content)).also { files[branch to path] = it }
 
     override suspend fun getRepositories(owner: String) = listOf(Repository("repo", "$owner/repo", null, "main"))
     override suspend fun getRepository(owner: String, name: String) = Repository(name, "$owner/$name", null, "main")
@@ -81,6 +82,24 @@ internal class InMemoryGitHubClient : GitHubClient {
         if (fileSha != previous.sha) throw HttpFailureException(409, "SHA mismatch")
         deletions += Mutation(branch, path, previous.content.copyOf(), fileSha)
         files.remove(branch to path)
+    }
+
+    val batches = mutableListOf<Set<String>>()
+
+    override suspend fun commitFiles(
+        owner: String, repository: String, branch: String, changes: Map<String, FileChange>,
+    ): Map<String, String> {
+        for ((path, change) in changes) {
+            if (files[branch to path]?.sha != change.expectedSha) throw HttpFailureException(409, "SHA mismatch")
+        }
+        batches.add(changes.keys)
+        val saved = mutableMapOf<String, String>()
+        for ((path, change) in changes) {
+            val content = change.content
+            if (content == null) files.remove(branch to path)
+            else saved[path] = put(branch, path, content).sha
+        }
+        return saved
     }
 
     override suspend fun createBranch(owner: String, repository: String, branch: String, commitSha: String): Unit = error("Unexpected branch mutation")

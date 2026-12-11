@@ -5,6 +5,7 @@ import org.scobca.app.commands.CreateBranch
 import org.scobca.app.commands.DeleteBranch
 import org.scobca.app.commands.Help
 import org.scobca.app.commands.Mount
+import org.scobca.app.commands.Sync
 import org.scobca.app.core.Constants.DEFAULT_OWNER
 import org.scobca.app.core.Constants.USAGE
 import org.scobca.app.core.RepositoryContext
@@ -14,6 +15,10 @@ import java.nio.file.Path
 object CommandParser {
     fun parseCommand(args: Array<String>, currentDirectory: Path = Path.of("")): Command = when (args.firstOrNull()) {
         "--help", "-h", "help" -> Help
+        "sync" -> {
+            require(args.size == 1) { USAGE }
+            RepositoryContextResolver.syncCommand(currentDirectory)
+        }
         "create", "delete" -> parseBranchCommand(args, currentDirectory)
         else -> Mount(parseArguments(args))
     }

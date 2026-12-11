@@ -5,6 +5,7 @@ import org.scobca.app.commands.CreateBranch
 import org.scobca.app.commands.DeleteBranch
 import org.scobca.app.commands.Help
 import org.scobca.app.commands.Mount
+import org.scobca.app.commands.Sync
 import org.scobca.app.core.Constants.USAGE
 import org.scobca.app.core.GlobalStorage
 import org.scobca.app.handlers.CreateBranchCommandHandler
@@ -30,6 +31,17 @@ fun main(args: Array<String>) {
 private fun run(command: Command) {
     if (command == Help) {
         println(USAGE)
+        return
+    }
+
+    if (command is Sync) {
+        try {
+            command.execute()
+            println("Synced ${command.repository.fileName}/${command.encodedBranch}")
+        } catch (cause: java.io.IOException) {
+            System.err.println("Sync failed: ${cause.message}. Check the mounting terminal for details.")
+            exitProcess(1)
+        }
         return
     }
 
