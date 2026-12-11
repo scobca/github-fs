@@ -229,3 +229,13 @@ The branch and commit message are required. Creation accepts raw bytes, encodes 
 `updateFile` accepts the same arguments as `createFile` plus the current `fileSha` and returns updated metadata. Automatic mode uses it for edits to saved files. File mutations on a single client instance run serially. Conflicts with external changes are returned to the caller without automatic retries.
 
 `renameFile` accepts `owner`, `repository`, `branch`, the old `path`, `newPath`, source `fileSha`, commit `message`, and optional `destinationSha` for replacement. It reuses the source blob through the [Git Trees API](https://docs.github.com/en/rest/git/trees), creates a commit based on the current head, and publishes it with a non-forced reference update. Omitting `destinationSha` requires the destination to be absent.
+
+## Test the Git mount
+
+Run `./gradlew test` for the regular suite. With FUSE installed and mounting enabled, run:
+
+```sh
+GHFS_FUSE_TEST=1 ./gradlew test :app:installDist
+```
+
+The opt-in test mounts a disposable workspace twice and invokes the built launcher against a temporary local Git remote. It checks lazy reads, staging, branch switching, push and pull, merge abort, rebase conflict resolution, stash, file modes, symlinks and persistence across remounts. It requires macFUSE with `/sbin/umount` or Linux FUSE with `fusermount`.
