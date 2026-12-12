@@ -51,6 +51,7 @@ import org.scobca.githubclient.contracts.Branch
 import org.scobca.githubclient.contracts.Issue
 import org.scobca.githubclient.contracts.Repository
 import org.scobca.githubclient.contracts.RepositoryEntry
+import org.scobca.githubclient.contracts.TreeFile
 import org.scobca.githubclient.contracts.enums.IssueState
 import org.scobca.githubclient.contracts.enums.EntryType
 import org.scobca.githubclient.exception.ForbiddenException
@@ -94,6 +95,31 @@ class GitHubApiClient(
 
     override suspend fun getRepository(owner: String, name: String): Repository =
         get(listOf("repos", segment(owner), segment(name))).body<RepositoryDto>().toModel()
+
+    /** Fetch sizes and modes without asking a partial clone to download every blob. */
+    suspend fun treeFiles(owner: String, repository: String, tree: String): List<TreeFile> {
+        val path = listOf("repos", segment(owner), segment(repository), "git", "trees")
+        val flat = get(path + segment(tree), mapOf("recursive" to "1")).body<GitTreeDto>()
+        fun file(prefix: String, entry: GitTreeEntryDto) =
+            TreeFile(prefix + entry.path, entry.mode, entry.sha, entry.size)
+
+        if (!flat.truncated) return flat.tree.filter { it.type != "tree" }.map { file("", it) }
+
+        // A truncated recursive response is not a usable prefix. Walk complete subtrees instead.
+        val files = mutableListOf<TreeFile>()
+        val pending = ArrayDeque<Pair<String, String>>()
+        pending.add("" to tree)
+        while (pending.isNotEmpty()) {
+            val (prefix, sha) = pending.removeLast()
+            val page = get(path + segment(sha)).body<GitTreeDto>()
+            if (page.truncated) throw HttpFailureException(409, "Incomplete tree at '$prefix'")
+            for (entry in page.tree) {
+                if (entry.type == "tree") pending.add("$prefix${entry.path}/" to entry.sha)
+                else files.add(file(prefix, entry))
+            }
+        }
+        return files
+    }
 
     override suspend fun getBranch(owner: String, repository: String, name: String): Branch {
         val path = listOf("repos", segment(owner), segment(repository), "git", "ref", "heads") + branchSegments(name)
