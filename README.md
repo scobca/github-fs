@@ -54,6 +54,26 @@ The workspace persists under `$XDG_DATA_HOME/ghfs/workspaces` (default `~/.local
 
 Git uses its configured HTTPS credentials for clone, lazy fetch and push. The GitHub API uses `GITHUB_TOKEN` if set. A public repository can be edited locally without a token.
 
+### Use Git commands through ghfs
+
+Run the installed launcher inside a Git-mode mount. The current directory, arguments, standard streams and exit code are passed through to the installed Git. Its built-in commands, global options, aliases and installed extensions are available without a fixed list.
+
+```sh
+cd project
+ghfs status --short
+ghfs switch -c my-change
+# Edit README.md
+ghfs diff -- README.md
+ghfs add README.md
+ghfs commit -m "Update the introduction"
+ghfs log -1 --oneline
+ghfs push -u origin my-change
+```
+
+From outside, use `ghfs -C project status`. Inside the mount use `ghfs help <command>` for Git help. In Git mode use the standard Git workflow, including `ghfs fetch`, `ghfs pull`, `ghfs merge`, `ghfs rebase`, `ghfs stash` and `ghfs push`. Git owns conflict resolution and the index. The REST-specific `sync` and branch shortcuts remain available on the other mounts.
+
+The Git database is outside the visible tree. Use `ghfs` for operations on this checkout. Git commands such as `reset --hard`, `clean` and `push` have their usual effects. Commands that inspect file contents or switch revisions may fetch additional blobs. To mount a directory named after a Git command, use a path such as `./status`.
+
 ## Set up a terminal
 
 In bash or zsh, load the setup script into the current shell:

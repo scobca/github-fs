@@ -3,6 +3,7 @@ package org.scobca.app.utils
 import org.scobca.app.commands.Command
 import org.scobca.app.commands.CreateBranch
 import org.scobca.app.commands.DeleteBranch
+import org.scobca.app.commands.GitCommand
 import org.scobca.app.commands.Help
 import org.scobca.app.commands.Mount
 import org.scobca.app.commands.Sync
@@ -13,7 +14,10 @@ import org.scobca.app.utils.ArgumentsParser.parseArguments
 import java.nio.file.Path
 
 object CommandParser {
-    fun parseCommand(args: Array<String>, currentDirectory: Path = Path.of("")): Command = when (args.firstOrNull()) {
+    fun parseCommand(args: Array<String>, currentDirectory: Path = Path.of("")): Command =
+        GitCommand.fromMount(args, currentDirectory) ?: parseGhfs(args, currentDirectory)
+
+    private fun parseGhfs(args: Array<String>, currentDirectory: Path): Command = when (val name = args.firstOrNull()) {
         "--help", "-h", "help" -> Help
         "sync", "conflicts" -> {
             require(args.size == 1) { USAGE }
@@ -32,7 +36,12 @@ object CommandParser {
             sync.copy(action = args[1].removePrefix("--"), relativePath = root.relativize(path).toString())
         }
         "create", "delete" -> parseBranchCommand(args, currentDirectory)
-        else -> Mount(parseArguments(args))
+        else -> {
+            require(name == null || !GitCommand.isGitCommand(name)) {
+                "Run ghfs $name inside a --commit-mode git mount or use ghfs -C <mount> $name"
+            }
+            Mount(parseArguments(args))
+        }
     }
 
     fun parseBranchCommand(args: Array<String>, currentDirectory: Path = Path.of("")): Command {

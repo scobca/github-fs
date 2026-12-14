@@ -3,6 +3,7 @@ package org.scobca.app
 import org.scobca.app.commands.Command
 import org.scobca.app.commands.CreateBranch
 import org.scobca.app.commands.DeleteBranch
+import org.scobca.app.commands.GitCommand
 import org.scobca.app.commands.Help
 import org.scobca.app.commands.Mount
 import org.scobca.app.commands.Sync
@@ -32,6 +33,7 @@ fun main(args: Array<String>) {
 }
 
 private fun run(command: Command) {
+    if (command is GitCommand) exitProcess(command.execute())
     if (command == Help) {
         println(USAGE)
         return
