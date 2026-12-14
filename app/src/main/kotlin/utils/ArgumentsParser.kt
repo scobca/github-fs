@@ -34,6 +34,7 @@ object ArgumentsParser {
                     mode = when (args[++index]) {
                         "auto" -> CommitMode.AUTO
                         "manual" -> CommitMode.MANUAL
+                        "git" -> CommitMode.GIT
                         else -> throw IllegalArgumentException(USAGE)
                     }
                 }
@@ -51,6 +52,7 @@ object ArgumentsParser {
             index++
         }
 
+        require(mode != CommitMode.GIT || repo != null) { "--commit-mode git requires --repo <owner>/<repository>" }
         require(owner == null || repo == null) { "Use either --owner or --repo" }
         return LaunchOptions(
             Path.of(mountDirectory ?: "mnt").toAbsolutePath().normalize(),

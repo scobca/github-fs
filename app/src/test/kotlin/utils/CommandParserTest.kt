@@ -103,6 +103,14 @@ class CommandParserTest {
     }
 
     @Test
+    fun `git mode requires a repo and accepts an optional starting branch`() {
+        assertFailsWith<IllegalArgumentException> { ArgumentsParser.parseArguments(arrayOf("--commit-mode", "git")) }
+        val options = ArgumentsParser.parseArguments(arrayOf("--repo", "a/b", "--commit-mode", "git"))
+        assertEquals(CommitMode.GIT, options.commitMode)
+        assertEquals(null, options.config.branch)
+    }
+
+    @Test
     fun `repository and branch options accept a raw branch name in either order`() {
         val options = ArgumentsParser.parseArguments(arrayOf(
             "--branch", "feature/one", "mnt", "--repo", "other/a.repo", "--commit-mode", "manual",

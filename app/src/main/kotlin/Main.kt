@@ -22,6 +22,9 @@ fun main(args: Array<String>) {
     } catch (cause: IllegalArgumentException) {
         System.err.println(cause.message ?: USAGE)
         exitProcess(2)
+    } catch (cause: java.io.IOException) {
+        System.err.println(cause.message)
+        exitProcess(1)
     } catch (cause: GitHubClientException) {
         System.err.println(cause.message)
         exitProcess(1)
