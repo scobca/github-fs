@@ -39,10 +39,18 @@ class GitWorkspaceTest {
             .lines().count { it.startsWith("?") }
         assertEquals(2, missing())
         assertTrue(Files.isSymbolicLink(ws.files.resolve("aa")))
-        val output = dir.resolve("output")
-        ws.materialize(entries.first().sha, output)
+        val checkout = LazyCheckout(ws)
+        val output = checkout.hydrate(checkout.path("/aa"))
         assertEquals("hello", Files.readString(output))
         assertEquals(1, missing())
+        assertEquals(5L, checkout.blob(checkout.path("/with spaces"))?.size)
+        val truncated = checkout.hydrate(checkout.path("/with spaces"), truncate = true)
+        assertEquals(0, Files.size(truncated))
+        assertEquals(1, missing())
+        checkout.link("../aa", checkout.path("/link"))
+        assertEquals("../aa", checkout.readLink(checkout.path("/link")).decodeToString())
+        assertFailsWith<java.nio.file.NotDirectoryException> { checkout.path("/link/child") }
+        assertFailsWith<IllegalArgumentException> { checkout.path("/../escape") }
         ws.prepare(dir.toUri().toString(), "test/branch") { error("Unexpected reload") }
         assertFailsWith<IllegalArgumentException> { ws.prepare("other", null) { emptyList() } }
     }
